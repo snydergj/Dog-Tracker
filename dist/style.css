@@ -34,6 +34,10 @@ aside section + section { border-top: 1px solid #dce5e0; }
 .alert-options { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin-top: .9rem; }
 .alert-options label { font-size: .9rem; cursor: pointer; }
 #alert-status { font-size: .85rem; }
+.fence-fields:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.fence-field, .fence-transfer { display: block; margin-top: .75rem; font-size: .85rem; }
+.fence-field[hidden] { display: none; }
+.fence-field :is(input,select,textarea) { display: block; width: 100%; margin-top: .2rem; padding: .4rem; font: inherit; color: inherit; background: #fff; border: 1px solid #adc3b7; border-radius: .4rem; }
 aside p { margin-top: .45rem; color: #435c53; }
 .fence-status[data-state="outside"] { background: #fde5df; color: #861f12; padding: .5rem .65rem; border-radius: .45rem; font-weight: 700; }
 .fence-status[data-state="inside"] { color: #0d5c43; font-weight: 650; }

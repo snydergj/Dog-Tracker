@@ -22,7 +22,7 @@ jobs:
       - name: Test GPS display readings
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -I firmware/TrackerOTA \
-            firmware/TrackerOTA/GpsStatus.cpp tests/gps-status.cpp -o "$RUNNER_TEMP/test-gps-status"
+            firmware/TrackerOTA/GpsStatus.cpp firmware/TrackerOTA/FenceMonitor.cpp tests/gps-status.cpp -o "$RUNNER_TEMP/test-gps-status"
           "$RUNNER_TEMP/test-gps-status"
       - uses: arduino/setup-arduino-cli@v2
         with:

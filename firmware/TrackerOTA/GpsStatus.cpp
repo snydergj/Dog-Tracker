@@ -1,6 +1,8 @@
 #include "GpsStatus.h"
 
 #include <string.h>
+#include <math.h>
+#include <stdlib.h>
 
 namespace {
 bool digit(char character) {
@@ -31,6 +33,29 @@ int parseTime(const char *value) {
   const int minute = (value[2] - '0') * 10 + value[3] - '0';
   const int second = (value[4] - '0') * 10 + value[5] - '0';
   return hour < 24 && minute < 60 && second < 60 ? hour * 3600 + minute * 60 + second : -1;
+}
+
+double positiveNumber(const char *field) {
+  char *end;
+  const double value = strtod(field, &end);
+  return end != field && !*end && isfinite(value) && value >= 0 ? value : -1;
+}
+
+double coordinate(const char *field, const char *direction, bool latitude) {
+  const double value = positiveNumber(field);
+  if (value < 0 || !*direction || direction[1] || !strchr(latitude ? "NS" : "EW", *direction)) return NAN;
+  const double degrees = floor(value / 100);
+  const double minutes = value - degrees * 100;
+  const double result = degrees + minutes / 60;
+  if (minutes >= 60 || result > (latitude ? 90 : 180)) return NAN;
+  return *direction == 'S' || *direction == 'W' ? -result : result;
+}
+
+bool plausible(Coordinates a, Coordinates b, uint32_t elapsed) {
+  constexpr double kRadians = 0.017453292519943295;
+  const double east = remainder(b.longitude - a.longitude, 360) * cos(a.latitude * kRadians);
+  const double meters = hypot(b.latitude - a.latitude, east) * 111195.08;
+  return meters <= fmax(12, 5 + elapsed * .009);
 }
 }
 
@@ -66,27 +91,55 @@ void GpsStatus::parse(uint32_t now) {
   const size_t payloadLength = checksum - (sentence_ + 7);
   memcpy(fieldsBuffer, sentence_ + 7, payloadLength);
   fieldsBuffer[payloadLength] = '\0';
-  char *fields[7];
+  char *fields[8];
   fields[0] = fieldsBuffer;
-  for (unsigned index = 1; index < 7; ++index) {
+  for (unsigned index = 1; index < 8; ++index) {
     char *comma = strchr(fields[index - 1], ',');
     if (!comma) return;
     *comma = '\0';
     fields[index] = comma + 1;
   }
-  if (char *comma = strchr(fields[6], ',')) *comma = '\0';
+  if (char *comma = strchr(fields[7], ',')) *comma = '\0';
   const int quality = smallNumber(fields[5]);
   const int count = smallNumber(fields[6]);
   if (quality < 0 || count < 0) return;
   fix_ = quality > 0;
   satellites_ = count;
+  hdop_ = positiveNumber(fields[7]);
   fixReceivedAt_ = now;
+  ++sampleId_;
+  const Coordinates point{coordinate(fields[1], fields[2], true), coordinate(fields[3], fields[4], false)};
+  if (fix_ && count >= 5 && hdop_ > 0 && hdop_ <= 2.5 && isfinite(point.latitude) && isfinite(point.longitude)) {
+    updatePosition(point, now);
+  } else {
+    trusted_ = false;
+    candidateCount_ = 0;
+  }
   memcpy(latestGga_, sentence_, length_ + 1);
   const int gpsTime = parseTime(fields[0]);
   if (fix_ && gpsTime >= 0) {
     clockSeconds_ = gpsTime;
     clockReceivedAt_ = now;
   }
+}
+
+void GpsStatus::updatePosition(Coordinates point, uint32_t now) {
+  if (trusted_ && hasPosition_ && now - positionAt_ < 5000 && plausible(position_, point, now - positionAt_)) {
+    position_ = point;
+    positionAt_ = now;
+    return;
+  }
+  trusted_ = false;
+  if (!candidateCount_ || now - candidateAt_ >= 5000 || !plausible(candidate_, point, now - candidateAt_)) {
+    candidateCount_ = 0;
+  }
+  candidate_ = point;
+  candidateAt_ = now;
+  if (++candidateCount_ < 3) return;
+  position_ = point;
+  positionAt_ = now;
+  hasPosition_ = trusted_ = true;
+  candidateCount_ = 0;
 }
 
 bool GpsStatus::current(uint32_t now) const {
@@ -99,6 +152,14 @@ int GpsStatus::satellites(uint32_t now) const {
 
 bool GpsStatus::hasFix(uint32_t now) const {
   return current(now) && fix_;
+}
+
+double GpsStatus::hdop(uint32_t now) const {
+  return current(now) ? hdop_ : -1;
+}
+
+bool GpsStatus::trusted(uint32_t now) const {
+  return current(now) && trusted_;
 }
 
 const char *GpsStatus::latestGga(uint32_t now) const {

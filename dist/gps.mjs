@@ -33,9 +33,35 @@ export function parseGpsLine(line) {
   const fields = payload.split(',');
   if (type.toUpperCase() === 'GGA') {
     const satellites = /^\d+$/.test(fields[7]) ? Number(fields[7]) : null;
-    if (!/^[1-9]\d*$/.test(fields[6])) return { hasFix: false, satellites };
-    return position(degrees(fields[2], fields[3], 'latitude'), degrees(fields[4], fields[5], 'longitude'), satellites);
+    const hdop = Number(fields[8]) > 0 ? Number(fields[8]) : null;
+    const reading = /^[1-9]\d*$/.test(fields[6]) && position(degrees(fields[2], fields[3], 'latitude'), degrees(fields[4], fields[5], 'longitude'), satellites);
+    return { ...(reading || { hasFix: false, satellites }), hdop, type: 'GGA' };
   }
   if (fields[2] !== 'A') return { hasFix: false, satellites: null };
   return position(degrees(fields[3], fields[4], 'latitude'), degrees(fields[5], fields[6], 'longitude'));
+}
+
+export function trackGpsQuality() {
+  let previous;
+  let count = 0;
+  let trusted = false;
+  const reset = () => { previous = undefined; count = 0; trusted = false; };
+  return {
+    reset,
+    sample(reading, now) {
+      if (!reading.hasFix || reading.satellites < 5 || !(reading.hdop > 0 && reading.hdop <= 2.5)) {
+        reset();
+        return false;
+      }
+      if (previous) {
+        const elapsed = now - previous.time;
+        const east = ((((reading.longitude - previous.longitude) + 540) % 360) - 180) * Math.cos(previous.latitude * Math.PI / 180);
+        const meters = Math.hypot(reading.latitude - previous.latitude, east) * 111195.08;
+        if (elapsed >= 5000 || meters > Math.max(12, 5 + elapsed * .009)) reset();
+      }
+      previous = { latitude: reading.latitude, longitude: reading.longitude, time: now };
+      if (!trusted) trusted = ++count >= 3;
+      return trusted;
+    },
+  };
 }

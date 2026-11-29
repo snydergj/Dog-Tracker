@@ -1,4 +1,5 @@
 #include "GpsStatus.h"
+#include "FenceMonitor.h"
 
 #include <cassert>
 #include <cstdio>
@@ -36,4 +37,37 @@ int main() {
   for (const char character : "$" + std::string(150, 'X')) gps.consume(character, 9000);
   receive(gps, "GAGGA,080023,4100.000,N,08700.000,W,2,09,0.8,0,M,0,M,,", 9000);
   assert(gps.hasFix(9000) && gps.satellites(9000) == 9 && gps.secondsUtc(9000) == 28823);
+
+  GpsStatus moving;
+  FenceMonitor monitor;
+  monitor.count = 4;
+  monitor.points[0] = {41, -87.001};
+  monitor.points[1] = {41, -86.999};
+  monitor.points[2] = {41.001, -86.999};
+  monitor.points[3] = {41.001, -87.001};
+  constexpr auto inside = "GNGGA,123456.00,4100.005,N,08700.000,W,1,08,0.8,0,M,0,M,,";
+  constexpr auto near = "GNGGA,123456.00,4100.001,N,08700.000,W,1,08,0.8,0,M,0,M,,";
+  constexpr auto outside = "GNGGA,123456.00,4059.998,N,08700.000,W,1,08,0.8,0,M,0,M,,";
+  receive(moving, inside, 0);
+  receive(moving, inside, 1000);
+  assert(!moving.trusted(1000) && monitor.update(moving, 1000) == FenceLight::Neutral);
+  receive(moving, inside, 2000);
+  assert(moving.trusted(2000) && moving.hdop(2000) == .8 && monitor.update(moving, 2000) == FenceLight::Inside);
+  receive(moving, near, 3000);
+  assert(monitor.update(moving, 3000) == FenceLight::Near);
+  receive(moving, outside, 4000);
+  assert(monitor.update(moving, 4000) == FenceLight::Near);
+  assert(monitor.update(moving, 7200) == FenceLight::Near);
+  receive(moving, outside, 5500);
+  assert(monitor.update(moving, 5500) == FenceLight::Near);
+  receive(moving, outside, 7000);
+  assert(monitor.update(moving, 7000) == FenceLight::Outside);
+  receive(moving, "GNGGA,123456.00,4200.000,N,08700.000,W,1,08,0.8,0,M,0,M,,", 8000);
+  assert(!moving.trusted(8000) && monitor.update(moving, 8000) == FenceLight::Neutral);
+  receive(moving, inside, 9000);
+  receive(moving, inside, 10000);
+  receive(moving, inside, 11000);
+  assert(moving.trusted(11000) && monitor.update(moving, 11000) == FenceLight::Inside);
+  receive(moving, "GNGGA,123456.00,4100.005,N,08700.000,W,1,04,3.5,0,M,0,M,,", 12000);
+  assert(!moving.trusted(12000) && moving.hdop(12000) == 3.5 && monitor.update(moving, 12000) == FenceLight::Neutral);
 }

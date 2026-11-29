@@ -26,7 +26,7 @@ The Heltec serves the dashboard directly and reports live GPS, UTC time, satelli
 
 With **v1.0.5** or later, hold **USER** for about one second and release before three seconds. The tracker restarts into **DIRECT WI-FI** and shows its network name and password on the display. On your phone, join that network, choose to stay connected if the phone reports no internet, and open [http://192.168.4.1/](http://192.168.4.1/) in the regular browser. Hold **USER** for about one second again or tap **RST** to return to your saved home Wi-Fi. Holding **USER** for three seconds still opens Wi-Fi setup.
 
-The direct connection defaults to the **Offline** map. It draws the GPS pin, trail and fence without internet. Street and satellite imagery need internet. A fence saved under your home Wi-Fi address is separate from the fence saved at the direct address.
+The direct connection defaults to the **Offline** map. It draws the GPS pin, trail and fence without internet. Street and satellite imagery need internet. Since v1.0.6, the tracker shares its saved presets across home Wi-Fi and the direct connection.
 
 ## Start the app
 
@@ -61,11 +61,13 @@ For a Raspberry Pi base station, record the exact LoRa HAT model, radio chip, ba
 ## Draw a geofence
 
 1. Zoom the map to the property and choose **Draw fence**.
-2. Tap at least three corners in boundary order and choose **Save fence**. In direct mode you can walk the tracker to each corner and tap **Add current position**. The browser stores the boundary locally. Use **Show fence** to return to it or **Redraw fence** to replace it.
-3. Keep the app open with a live GPS source. It shows the estimated distance to the closest boundary and highlights approaching within 20, 10 and 5 feet. Outside distance appears immediately and the crossing is confirmed after three seconds of continued outside readings. If updates stop or GPS loses its fix, the app waits for a fresh reading.
+2. Name the preset and choose **Stay inside** for a perimeter or **Keep out** for an area such as a lawn being sprayed. Tap at least three corners in boundary order, or walk to each corner and tap **Add current position**. Choose **Save fence**. The Heltec dashboard stores up to six presets on the device. Use **Active preset** to choose which one to monitor, or select **Off**.
+3. Keep the app open with a live GPS source to get browser alerts. It shows the estimated distance to the closest boundary and highlights approaching within 20, 10 and 5 feet. The tracker confirms a crossing after at least three reliable samples across three seconds. Weak or stale readings and sudden jumps pause the geofence until three consistent readings arrive. The board indicator is green on the permitted side, yellow within 20 feet or while confirming a crossing, red after confirmation, and gray without a reliable fix or active preset.
 4. Tap **Enable alerts** for phone tones. Select **Voice** for spoken warnings if an English voice is installed, and **Vibration** if your browser offers it. Keep the dashboard visible and the phone unlocked. GPS can drift by more than five feet, so use these distances as estimates during the field test.
 
 **Try demo** can check the outline against the example route. Its results are labeled as simulated. The fence is an on-screen alert and physical containment is still needed.
+
+The Heltec dashboard shows the satellites used, GPS quality, and horizontal dilution of precision (HDOP). HDOP is a satellite-geometry score. Walls, trees and reflected signals can still cause positional error even when the score is low. The USB desktop app keeps its presets in that browser. To move an older desktop fence onto the Heltec, use **Transfer fences → Show copyable code** on the USB dashboard and **Import pasted code** on the Heltec dashboard.
 
 - [Heltec Wireless Tracker V2 docs](https://wiki.heltec.org/docs/devices/open-source-hardware/esp32-series/lora-32/wireless-tracker-v2/)
 - [Heltec GNSS reception troubleshooting](https://heltec.org/project/wireless-tracker-v2/#faq)

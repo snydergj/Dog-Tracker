@@ -33,6 +33,10 @@ Settings settings{};
 Preferences storage;
 WebServer portal(80);
 GpsStatus gpsStatus;
+FenceMonitor fenceMonitor;
+FenceLight fenceLight = FenceLight::Neutral;
+String fenceDocument = "{\"revision\":0,\"active\":-1,\"presets\":[]}";
+uint32_t fenceRevision = 0;
 bool connecting = false;
 bool portalOpen = false;
 bool directOpen = false;
@@ -124,6 +128,86 @@ void sendDashboardAsset(const char *type, const char *asset) {
   if (allowDashboardRequest()) portal.send_P(200, type, asset);
 }
 
+bool readFenceDocument(const cJSON *document, FenceMonitor &monitor, uint32_t &revision) {
+  const cJSON *rev = cJSON_GetObjectItemCaseSensitive(document, "revision");
+  const cJSON *active = cJSON_GetObjectItemCaseSensitive(document, "active");
+  const cJSON *presets = cJSON_GetObjectItemCaseSensitive(document, "presets");
+  if (!cJSON_IsNumber(rev) || rev->valuedouble < 0 || rev->valuedouble > 1000000000 ||
+      rev->valueint != rev->valuedouble || !cJSON_IsNumber(active) || active->valueint != active->valuedouble ||
+      !cJSON_IsArray(presets)) return false;
+  const int count = cJSON_GetArraySize(presets);
+  if (count > 6 || active->valueint < -1 || active->valueint >= count) return false;
+  revision = rev->valueint;
+  for (int i = 0; i < count; ++i) {
+    const cJSON *preset = cJSON_GetArrayItem(presets, i);
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(preset, "name");
+    const cJSON *mode = cJSON_GetObjectItemCaseSensitive(preset, "mode");
+    const cJSON *points = cJSON_GetObjectItemCaseSensitive(preset, "points");
+    if (!cJSON_IsString(name) || !*name->valuestring || strlen(name->valuestring) > 120 ||
+        !cJSON_IsString(mode) || (strcmp(mode->valuestring, "inside") && strcmp(mode->valuestring, "outside")) ||
+        !cJSON_IsArray(points)) return false;
+    const int vertices = cJSON_GetArraySize(points);
+    if (vertices < 3 || vertices > 40) return false;
+    for (int j = 0; j < vertices; ++j) {
+      const cJSON *point = cJSON_GetArrayItem(points, j);
+      const cJSON *lat = cJSON_GetArrayItem(point, 0);
+      const cJSON *lon = cJSON_GetArrayItem(point, 1);
+      if (!cJSON_IsArray(point) || cJSON_GetArraySize(point) != 2 || !cJSON_IsNumber(lat) || !cJSON_IsNumber(lon) ||
+          fabs(lat->valuedouble) > 90 || fabs(lon->valuedouble) > 180) return false;
+      if (i == active->valueint) monitor.points[j] = {lat->valuedouble, lon->valuedouble};
+    }
+    if (i == active->valueint) {
+      monitor.count = vertices;
+      monitor.keepOut = !strcmp(mode->valuestring, "outside");
+    }
+  }
+  return true;
+}
+
+void sendFences() {
+  if (allowDashboardRequest()) portal.send(200, "application/json", fenceDocument);
+}
+
+void saveFences() {
+  if (!allowDashboardRequest()) return;
+  if (portal.header("X-Tracker-Fence") != "1") {
+    portal.send(403);
+    return;
+  }
+  String body = portal.arg("plain");
+  if (body.length() > 9000) {
+    portal.send(413);
+    return;
+  }
+  cJSON *document = cJSON_ParseWithOpts(body.c_str(), nullptr, true);
+  FenceMonitor next;
+  uint32_t base;
+  if (!readFenceDocument(document, next, base)) {
+    cJSON_Delete(document);
+    portal.send(400);
+    return;
+  }
+  if (base != fenceRevision) {
+    cJSON_Delete(document);
+    portal.send(409, "application/json", fenceDocument);
+    return;
+  }
+  cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(document, "revision"), base + 1);
+  char *updated = cJSON_PrintUnformatted(document);
+  cJSON_Delete(document);
+  if (!updated || !storage.putString("fences", updated)) {
+    cJSON_free(updated);
+    portal.send(503);
+    return;
+  }
+  fenceDocument = updated;
+  cJSON_free(updated);
+  fenceRevision = base + 1;
+  fenceMonitor = next;
+  fenceLight = FenceLight::Neutral;
+  portal.send(200, "application/json", fenceDocument);
+}
+
 int secondsUtc(uint32_t now) {
   const time_t systemTime = time(nullptr);
   return systemTime >= 1700000000 ? static_cast<int>(systemTime % 86400) : gpsStatus.secondsUtc(now);
@@ -133,8 +217,17 @@ void sendDashboardStatus() {
   if (!allowDashboardRequest()) return;
   const uint32_t now = millis();
   cJSON *status = cJSON_CreateObject();
-  char body[256];
+  const Coordinates position = gpsStatus.position();
+  const bool trusted = gpsStatus.trusted(now);
+  char body[512];
   const bool ready = status && cJSON_AddStringToObject(status, "gga", gpsStatus.latestGga(now)) &&
+      cJSON_AddBoolToObject(status, "trusted", trusted) &&
+      cJSON_AddNumberToObject(status, "hdop", gpsStatus.hdop(now)) &&
+      cJSON_AddNumberToObject(status, "sample", gpsStatus.sampleId()) &&
+      cJSON_AddNumberToObject(status, "latitude", position.latitude) &&
+      cJSON_AddNumberToObject(status, "longitude", position.longitude) &&
+      cJSON_AddNumberToObject(status, "fenceRevision", fenceRevision) &&
+      cJSON_AddBoolToObject(status, "fenceOutside", fenceLight == FenceLight::Outside) &&
       cJSON_AddNumberToObject(status, "utc", secondsUtc(now)) &&
       cJSON_AddNumberToObject(status, "chipC", temperatureRead()) &&
       cJSON_AddStringToObject(status, "version", TRACKER_VERSION) &&
@@ -257,7 +350,7 @@ void refreshDashboard(uint32_t now) {
   if (portalOpen) network = DisplayNetwork::Setup;
   else if (connecting) network = DisplayNetwork::Joining;
   else if (WiFi.status() == WL_CONNECTED) network = DisplayNetwork::Connected;
-  const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.hasFix(now), temperatureRead(), network};
+  const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.trusted(now), temperatureRead(), network, fenceLight};
   if (directOpen) drawDirectWifi(status, directNetwork, directPassword);
   else drawTrackerDisplay(status);
 }
@@ -279,6 +372,16 @@ void setup() {
   buttonDown = millis();
 
   storage.begin("dog-tracker", false);
+  if (storage.isKey("fences")) {
+    const String saved = storage.getString("fences");
+    cJSON *document = cJSON_Parse(saved.c_str());
+    FenceMonitor restored;
+    if (readFenceDocument(document, restored, fenceRevision)) {
+      fenceDocument = saved;
+      fenceMonitor = restored;
+    } else fenceRevision = 0;
+    cJSON_Delete(document);
+  }
   if (storage.getBytesLength("settings") == sizeof(settings)) storage.getBytes("settings", &settings, sizeof(settings));
   const bool forceSetup = storage.getBool("setup", false);
   const bool forceDirect = storage.getBool("direct", false);
@@ -297,6 +400,10 @@ void setup() {
   portal.on("/leaflet.css", HTTP_GET, [] { sendDashboardAsset("text/css; charset=utf-8", dashboard::kLeafletCss); });
   portal.on("/leaflet-license.txt", HTTP_GET, [] { sendDashboardAsset("text/plain; charset=utf-8", dashboard::kLeafletLicense); });
   portal.on("/api/status", HTTP_GET, sendDashboardStatus);
+  const char *headers[] = {"X-Tracker-Fence"};
+  portal.collectHeaders(headers, 1);
+  portal.on("/api/fences", HTTP_GET, sendFences);
+  portal.on("/api/fences", HTTP_POST, saveFences);
   WiFi.persistent(false);
   if (!forceSetup && forceDirect && startDirectWifi()) return;
   if (forceSetup || !settings.network[0]) {
@@ -320,6 +427,7 @@ void loop() {
     gpsStatus.consume(static_cast<char>(character), now);
   }
   if (count) Serial.write(output, count);
+  fenceLight = fenceMonitor.update(gpsStatus, now);
   serviceNetwork();
   refreshDashboard(now);
   delay(1);

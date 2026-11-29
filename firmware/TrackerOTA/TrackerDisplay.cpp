@@ -26,6 +26,7 @@ constexpr uint16_t kText = rgb(233, 246, 249);
 constexpr uint16_t kMuted = rgb(157, 181, 199);
 constexpr uint16_t kMint = rgb(102, 240, 184);
 constexpr uint16_t kAmber = rgb(255, 194, 109);
+constexpr uint16_t kRed = rgb(255, 94, 90);
 
 SPIClass displayBus(HSPI);
 Adafruit_ST7735 screen(&displayBus, kChipSelect, kDataCommand, kReset);
@@ -60,6 +61,13 @@ void showFrame() {
   screen.setAddrWindow(0, 0, kScreenWidth, kScreenHeight);
   screen.writePixels(frame.getBuffer(), kScreenWidth * kScreenHeight);
   screen.endWrite();
+}
+
+void fenceIndicator(FenceLight fence) {
+  const uint16_t color = fence == FenceLight::Inside ? kMint : fence == FenceLight::Near ? kAmber :
+      fence == FenceLight::Outside ? kRed : kMuted;
+  frame.drawCircle(97, 74, 4, color);
+  if (fence != FenceLight::Neutral) frame.fillCircle(97, 74, 3, color);
 }
 }
 
@@ -111,6 +119,7 @@ void drawTrackerDisplay(const Dashboard &dashboard) {
   frame.drawFastHLine(6, 69, 148, kSurface);
   frame.fillCircle(9, 75, 2, dashboard.network == DisplayNetwork::Connected ? kMint : kMuted);
   label(15, 72, networkLabel(dashboard.network), kMuted);
+  fenceIndicator(dashboard.fence);
   const char version[] = "v" TRACKER_VERSION;
   label(154 - (sizeof(version) - 1) * 6, 72, version, kMuted);
 
@@ -127,6 +136,7 @@ void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *pa
   label(7, 40, "WI-FI PASSWORD", kMuted);
   label(7, 51, password, kMint, 2);
   label(7, 71, "192.168.4.1", kMuted);
+  fenceIndicator(dashboard.fence);
   label(118, 71, "v" TRACKER_VERSION, kMuted);
   showFrame();
 }

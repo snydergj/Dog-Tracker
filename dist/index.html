@@ -51,6 +51,8 @@
           <div><dt>Latitude</dt><dd id="latitude">—</dd></div>
           <div><dt>Longitude</dt><dd id="longitude">—</dd></div>
           <div><dt>Satellites used</dt><dd id="satellites">—</dd></div>
+          <div><dt>GPS quality</dt><dd id="gps-quality">—</dd></div>
+          <div><dt>HDOP</dt><dd id="hdop">—</dd></div>
           <div><dt>Last fix received</dt><dd id="updated">—</dd></div>
           <div class="tracker-only"><dt>Tracker time (UTC)</dt><dd id="tracker-time">—</dd></div>
           <div class="tracker-only"><dt>Chip temperature</dt><dd id="chip-temperature">—</dd></div>
@@ -61,8 +63,14 @@
       <section>
         <h2>Geofence</h2>
         <p id="fence-status" class="fence-status" role="status">Draw a boundary on the map for on-screen alerts.</p>
+        <label class="fence-field" id="preset-field" hidden>Active preset<select id="fence-preset"></select></label>
+        <div class="fence-fields" id="fence-fields" hidden>
+          <label class="fence-field">Name<input id="fence-name" maxlength="30" placeholder="Property boundary"></label>
+          <label class="fence-field">Rule<select id="fence-mode"><option value="inside">Stay inside</option><option value="outside">Keep out</option></select></label>
+        </div>
         <div class="actions">
           <button type="button" id="draw-fence" class="secondary">Draw fence</button>
+          <button type="button" id="new-fence" class="secondary" hidden>New fence</button>
           <button type="button" id="save-fence" hidden>Save fence</button>
           <button type="button" id="add-fence-fix" class="secondary" hidden>Add current position</button>
           <button type="button" id="undo-corner" class="secondary" hidden>Undo corner</button>
@@ -76,6 +84,15 @@
           <label id="vibration-option" hidden><input type="checkbox" id="vibration-alerts"> Vibration</label>
         </div>
         <p id="alert-status" role="status" hidden></p>
+        <p id="fence-save-status" role="status" hidden></p>
+        <details class="fence-transfer">
+          <summary>Transfer fences</summary>
+          <label class="fence-field">Fence code<textarea id="fence-code" rows="3" spellcheck="false"></textarea></label>
+          <div class="actions">
+            <button type="button" id="export-fences" class="secondary">Show copyable code</button>
+            <button type="button" id="import-fences" class="secondary">Import pasted code</button>
+          </div>
+        </details>
       </section>
       <section class="usb-only">
         <details open>

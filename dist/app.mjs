@@ -1,4 +1,4 @@
-import { parseGpsLine } from './gps.mjs';
+import { parseGpsLine, trackGpsQuality } from './gps.mjs';
 import { fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validFence } from './geofence.mjs';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
@@ -6,16 +6,17 @@ const leaflet = window.L;
 const trackerWeb = document.documentElement.hasAttribute('data-tracker-web');
 const directWifi = document.documentElement.hasAttribute('data-direct-wifi');
 const overview = [39, -96];
-const map = leaflet?.map(ui.map, { maxZoom: 19 }).setView(overview, 4);
+const map = leaflet?.map(ui.map, { maxZoom: 22 }).setView(overview, 4);
 const mapNotice = ui['map-notice'];
 if (map) {
   const basemaps = {
     street: leaflet.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
+      maxZoom: 22,
+      maxNativeZoom: 19,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     }),
     satellite: leaflet.tileLayer('https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19,
+      maxZoom: 22,
       maxNativeZoom: 16,
       attribution: 'USDA, <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map">USGS The National Map</a>',
     }),
@@ -66,6 +67,8 @@ let marker;
 let polyline;
 let lastFixAt = null;
 let fixLost = false;
+let qualityMessage = '';
+let fenceTrust = false;
 let demoTimer;
 let active;
 let wifiOnline = false;
@@ -73,9 +76,19 @@ let setupNoticeAt = 0;
 const fenceStorageKey = 'dog-tracker:geofence';
 const fenceCrossings = trackFenceCrossings();
 const fenceAlerts = trackFenceAlerts();
-let fence = readFence();
+const usbGps = trackGpsQuality();
+let lastGgaAt = 0;
+const presetStorageKey = 'dog-tracker:fence-presets';
+const emptyPresets = { revision: 0, active: -1, presets: [] };
+const legacyFence = readFence();
+let fenceBook = trackerWeb ? emptyPresets : readFenceBook();
+let fence = fenceBook.presets[fenceBook.active]?.points;
 let draftFence;
+let draftIndex = -1;
+let draftRevision = 0;
 let fenceLayer;
+let savingFences = false;
+let loadedFences = !trackerWeb;
 const AudioOutput = window.AudioContext ?? window.webkitAudioContext;
 const speech = window.speechSynthesis;
 const supportsVibration = typeof navigator.vibrate === 'function';
@@ -138,10 +151,10 @@ ui['enable-alerts'].addEventListener('click', async () => {
   if (alertsEnabled) soundAlert(1, 'Fence alerts enabled.');
 });
 
-function notifyFence(inside, distance, outsideConfirmed = false) {
+function notifyFence(inside, distance, outsideConfirmed = false, keepOut = false) {
   if (!alertsEnabled || document.hidden) return;
   const level = fenceAlerts.sample(inside, distance, outsideConfirmed);
-  if (level === 4) soundAlert(level, `${Math.max(1, Math.round(distance))} feet outside the fence.`);
+  if (level === 4) soundAlert(level, `${Math.max(1, Math.round(distance))} feet ${keepOut ? 'inside the keep-out area' : 'outside the fence'}.`);
   else if (level) soundAlert(level, `Within ${[20, 10, 5][level - 1]} feet of the fence.`);
 }
 
@@ -151,6 +164,90 @@ function readFence() {
     return validFence(saved) ? saved : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function validFenceBook(book) {
+  return book && Number.isInteger(book.revision) && book.revision >= 0 && Number.isInteger(book.active) &&
+    Array.isArray(book.presets) && book.presets.length <= 6 && book.active >= -1 && book.active < book.presets.length &&
+    book.presets.every(preset => preset && typeof preset.name === 'string' && preset.name.trim() && preset.name.length <= 30 &&
+      ['inside', 'outside'].includes(preset.mode) && validFence(preset.points));
+}
+
+function readFenceBook() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(presetStorageKey));
+    if (validFenceBook(saved)) return saved;
+  } catch {}
+  return legacyFence ? { revision: 0, active: 0, presets: [{ name: 'Original fence', mode: 'inside', points: legacyFence }] } : emptyPresets;
+}
+
+function fenceSaveStatus(message) {
+  const status = ui['fence-save-status'];
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+function applyFenceBook(next) {
+  fenceBook = next;
+  fence = next.presets[next.active]?.points;
+  renderFence();
+  resetFenceMonitor();
+  if (freshFenceFix() && !trackerWeb) evaluateFence(trail.at(-1));
+}
+
+async function saveFenceBook(next) {
+  if (savingFences || !loadedFences) return false;
+  savingFences = true;
+  renderFence();
+  try {
+    next = { ...next, presets: next.presets.map(preset => ({ ...preset,
+      points: preset.points.map(point => point.map(value => Number(value.toFixed(7)))),
+    })) };
+    if (!validFenceBook(next)) {
+      fenceSaveStatus('The boundary needs distinct corners with no crossing edges.');
+      return false;
+    }
+    if (trackerWeb) {
+      const response = await fetch('/api/fences', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tracker-Fence': '1' },
+        body: JSON.stringify(next), signal: AbortSignal.timeout(5000),
+      });
+      if (response.status === 409) {
+        const current = await response.json();
+        if (validFenceBook(current)) applyFenceBook(current);
+        fenceSaveStatus('Another device changed the presets. Review them before saving again.');
+        return false;
+      }
+      if (!response.ok) throw new Error('Fence storage unavailable');
+      next = await response.json();
+      if (!validFenceBook(next)) throw new Error('Invalid saved presets');
+    } else {
+      next = { ...next, revision: next.revision + 1 };
+      localStorage.setItem(presetStorageKey, JSON.stringify(next));
+    }
+    applyFenceBook(next);
+    fenceSaveStatus(trackerWeb ? 'Saved on the tracker.' : 'Saved in this browser.');
+    return true;
+  } catch {
+    fenceSaveStatus(trackerWeb ? 'Could not save to the tracker. Check Wi-Fi and try again.' : 'This browser could not save the presets.');
+    return false;
+  } finally {
+    savingFences = false;
+    renderFence();
+  }
+}
+
+async function refreshFences(revision) {
+  if (savingFences || !Number.isInteger(revision) || (loadedFences && revision === fenceBook.revision)) return;
+  const response = await fetch('/api/fences', { cache: 'no-store', signal: AbortSignal.timeout(3500) });
+  if (!response.ok) throw new Error('Could not read presets');
+  const next = await response.json();
+  if (!validFenceBook(next) || savingFences || next.revision < fenceBook.revision) return;
+  loadedFences = true;
+  applyFenceBook(next);
+  if (next.revision === 0 && legacyFence) {
+    await saveFenceBook({ ...next, active: 0, presets: [{ name: 'Original fence', mode: 'inside', points: legacyFence }] });
   }
 }
 
@@ -169,39 +266,55 @@ function resetFenceMonitor() {
   fenceAlerts.reset();
   if (draftFence) return;
   if (!map) fenceStatus('The map needs to load before you can draw a geofence.');
-  else if (fence) fenceStatus('Waiting for a fresh GPS position.');
+  else if (fence) fenceStatus('Waiting for a reliable GPS position.');
   else fenceStatus('Draw a boundary on the map for on-screen alerts.');
 }
 
-function evaluateFence(point) {
+function evaluateFence(point, outsideConfirmed) {
   if (!fence || draftFence) return;
   const inside = insideFence(point, fence);
   const distance = fenceDistanceFeet(point, fence);
+  const keepOut = fenceBook.presets[fenceBook.active]?.mode === 'outside';
+  const allowed = distance < .01 || (keepOut ? !inside : inside);
   const feet = `${distance.toFixed(distance < 20 ? 1 : 0)} ft`;
   const prefix = demoTimer ? 'Demo · ' : '';
-  if (inside) {
+  if (allowed) {
     if (!demoTimer) fenceCrossings.sample(true, performance.now());
     const limit = [5, 10, 20].find(threshold => distance <= threshold);
     const state = { 5: 'edge', 10: 'very-near', 20: 'near' }[limit] ?? 'inside';
-    const message = limit ? `Within ${limit} ft of fence · ${feet} inside` : `${feet} inside the fence`;
+    const message = keepOut ? (limit ? `Within ${limit} ft of keep-out area · ${feet} clear` : `${feet} clear of keep-out area`) :
+      (limit ? `Within ${limit} ft of fence · ${feet} inside` : `${feet} inside the fence`);
     fenceStatus(prefix + message, state);
     notifyFence(true, distance);
     return;
   }
-  const state = demoTimer ? 'outside' : fenceCrossings.sample(false, performance.now());
-  fenceStatus(`${prefix}${feet} outside the fence${state === 'checking' ? ' · checking' : ''}`, state);
-  notifyFence(false, distance, state === 'outside');
+  const state = demoTimer ? 'outside' : typeof outsideConfirmed === 'boolean' ? (outsideConfirmed ? 'outside' : 'checking') :
+    fenceCrossings.sample(false, performance.now());
+  fenceStatus(`${prefix}${feet} ${keepOut ? 'inside keep-out area' : 'outside the fence'}${state === 'checking' ? ' · checking' : ''}`, state);
+  notifyFence(false, distance, state === 'outside', keepOut);
 }
 
 function renderFence() {
   const drawing = Boolean(draftFence);
   ui['draw-fence'].hidden = drawing;
-  ui['draw-fence'].disabled = !map;
+  ui['draw-fence'].disabled = !map || !loadedFences || savingFences || (!fence && fenceBook.presets.length >= 6);
   ui['draw-fence'].textContent = fence ? 'Redraw fence' : 'Draw fence';
+  ui['new-fence'].hidden = drawing || !fence;
+  ui['new-fence'].disabled = !map || savingFences || fenceBook.presets.length >= 6;
+  ui['preset-field'].hidden = drawing || !fenceBook.presets.length;
+  const pick = ui['fence-preset'];
+  pick.replaceChildren(new Option('Off', '-1'), ...fenceBook.presets.map(({ name, mode }, index) =>
+    new Option(`${name} · ${mode === 'inside' ? 'stay inside' : 'keep out'}`, String(index))));
+  pick.value = String(fenceBook.active);
+  pick.disabled = savingFences;
+  ui['fence-fields'].hidden = !drawing;
   for (const key of ['save-fence', 'add-fence-fix', 'undo-corner', 'cancel-fence']) ui[key].hidden = !drawing;
-  ui['save-fence'].disabled = !draftFence || draftFence.length < 3;
+  ui['save-fence'].disabled = savingFences || !draftFence || draftFence.length < 3;
   ui['add-fence-fix'].disabled = !freshFenceFix();
-  ui['undo-corner'].disabled = !draftFence?.length;
+  ui['undo-corner'].disabled = savingFences || !draftFence?.length;
+  ui['cancel-fence'].disabled = savingFences;
+  ui['remove-fence'].disabled = savingFences;
+  ui['import-fences'].disabled = !loadedFences || savingFences || drawing;
   for (const key of ['show-fence', 'remove-fence']) ui[key].hidden = drawing || !fence || !map;
   ui.map.dataset.drawing = drawing;
   fenceLayer?.remove();
@@ -209,7 +322,7 @@ function renderFence() {
 
   const points = draftFence ?? fence;
   if (!map || !points?.length) return;
-  const color = drawing ? '#265da6' : '#0a7453';
+  const color = drawing ? '#a3e6a0' : '#8fda8c';
   const options = { color, fillOpacity: .12, weight: 3, interactive: false };
   fenceLayer = leaflet.layerGroup().addTo(map);
   if (points.length >= 3) leaflet.polygon(points, options).addTo(fenceLayer);
@@ -224,18 +337,26 @@ function finishFenceEdit() {
   renderFence();
   resetFenceMonitor();
   const fresh = !fixLost && lastFixAt !== null && Date.now() - lastFixAt <= 10000;
-  if ((demoTimer || ((active || wifiOnline) && fresh)) && trail.length) evaluateFence(trail.at(-1));
+  if (!trackerWeb && (demoTimer || (active && fresh)) && trail.length && fenceTrust) evaluateFence(trail.at(-1));
 }
 
-ui['draw-fence'].addEventListener('click', () => {
+function startFence(index) {
+  draftIndex = index;
+  draftRevision = fenceBook.revision;
   draftFence = [];
+  const preset = fenceBook.presets[index];
+  ui['fence-name'].value = preset?.name ?? (fenceBook.presets.length ? '' : 'Property boundary');
+  ui['fence-mode'].value = preset?.mode ?? 'inside';
+  fenceSaveStatus('');
   fenceCrossings.reset();
   fenceAlerts.reset();
   fenceStatus('Tap the map or add your current position. Add at least three corners in boundary order.');
   renderFence();
-});
+}
+ui['draw-fence'].addEventListener('click', () => startFence(fenceBook.active));
+ui['new-fence'].addEventListener('click', () => startFence(-1));
 function addFenceCorner(point) {
-  if (!draftFence) return;
+  if (!draftFence || savingFences) return;
   if (draftFence.length === 40) {
     fenceStatus('A fence can have up to 40 corners.');
     return;
@@ -249,7 +370,7 @@ map?.on('click', ({ latlng }) => {
   addFenceCorner([lat, lng]);
 });
 function freshFenceFix() {
-  return Boolean((demoTimer || active || wifiOnline) && !fixLost && lastFixAt !== null && Date.now() - lastFixAt <= 10000);
+  return Boolean((demoTimer || active || wifiOnline) && fenceTrust && !fixLost && lastFixAt !== null && Date.now() - lastFixAt <= 10000);
 }
 ui['add-fence-fix'].addEventListener('click', () => {
   if (freshFenceFix()) addFenceCorner(trail.at(-1));
@@ -260,30 +381,52 @@ ui['undo-corner'].addEventListener('click', () => {
   renderFence();
 });
 ui['cancel-fence'].addEventListener('click', finishFenceEdit);
-ui['save-fence'].addEventListener('click', () => {
+ui['save-fence'].addEventListener('click', async () => {
   if (!validFence(draftFence)) {
     fenceStatus('Use distinct corners around a single boundary with no crossing edges.');
     return;
   }
-  try {
-    localStorage.setItem(fenceStorageKey, JSON.stringify(draftFence));
-  } catch {
-    fenceStatus('This browser could not save the fence. Check its site storage settings.');
+  const name = ui['fence-name'].value.trim();
+  if (!name) {
+    fenceSaveStatus('Enter a name before saving.');
     return;
   }
-  fence = draftFence;
-  finishFenceEdit();
+  if (draftRevision !== fenceBook.revision) {
+    fenceSaveStatus('Presets changed on another device. Cancel and start a new edit.');
+    return;
+  }
+  const presets = [...fenceBook.presets];
+  const active = draftIndex < 0 ? presets.length : draftIndex;
+  presets[active] = { name, mode: ui['fence-mode'].value, points: draftFence };
+  if (await saveFenceBook({ ...fenceBook, presets, active })) finishFenceEdit();
 });
-ui['show-fence'].addEventListener('click', () => map.fitBounds(fence, { padding: [24, 24], maxZoom: 19 }));
+ui['fence-preset'].addEventListener('change', () => saveFenceBook({ ...fenceBook, active: Number(ui['fence-preset'].value) }));
+ui['show-fence'].addEventListener('click', () => map.fitBounds(fence, { padding: [24, 24], maxZoom: 22 }));
 ui['remove-fence'].addEventListener('click', () => {
+  const presets = fenceBook.presets.filter((_, index) => index !== fenceBook.active);
+  saveFenceBook({ ...fenceBook, presets, active: -1 });
+});
+ui['export-fences'].addEventListener('click', () => {
+  const exported = !fenceBook.presets.length && legacyFence && !fenceBook.revision ?
+    { revision: 0, active: 0, presets: [{ name: 'Original fence', mode: 'inside', points: legacyFence }] } : fenceBook;
+  ui['fence-code'].value = JSON.stringify(exported);
+  ui['fence-code'].focus();
+  ui['fence-code'].select();
+});
+ui['import-fences'].addEventListener('click', async () => {
   try {
-    localStorage.removeItem(fenceStorageKey);
+    const imported = JSON.parse(ui['fence-code'].value);
+    if (!validFenceBook(imported) || !imported.presets.length) throw new Error('Invalid fence code');
+    const presets = [...fenceBook.presets, ...imported.presets];
+    if (presets.length > 6) {
+      fenceSaveStatus('There is room for six presets. Remove one before importing more.');
+      return;
+    }
+    const active = fenceBook.active < 0 && imported.active >= 0 ? fenceBook.presets.length + imported.active : fenceBook.active;
+    if (await saveFenceBook({ ...fenceBook, presets, active })) ui['fence-code'].value = '';
   } catch {
-    fenceStatus('This browser could not remove the saved fence.');
-    return;
+    fenceSaveStatus('Paste a complete fence code from the other dashboard.');
   }
-  fence = undefined;
-  finishFenceEdit();
 });
 renderFence();
 resetFenceMonitor();
@@ -301,8 +444,12 @@ function clearTrack() {
   trail.length = lines.length = 0;
   lastFixAt = null;
   fixLost = false;
+  qualityMessage = '';
+  fenceTrust = false;
+  usbGps.reset();
+  lastGgaAt = 0;
   resetFenceMonitor();
-  for (const key of ['latitude', 'longitude', 'satellites', 'updated']) ui[key].textContent = '—';
+  for (const key of ['latitude', 'longitude', 'satellites', 'updated', 'gps-quality', 'hdop']) ui[key].textContent = '—';
   ui.fix.textContent = 'Waiting for a position.';
   ui.log.textContent = 'No data received.';
   ui.center.disabled = true;
@@ -314,22 +461,26 @@ function updateFixStatus() {
   const stale = lastFixAt !== null && Date.now() - lastFixAt > 10000;
   const old = !demoTimer && (fixLost || stale);
   const live = active || wifiOnline;
+  if ((!live || stale) && !demoTimer && fenceTrust) ui['gps-quality'].textContent = 'Stale';
   ui['add-fence-fix'].disabled = !freshFenceFix();
-  if (!demoTimer && (!live || old || lastFixAt === null)) resetFenceMonitor();
-  marker?.setStyle({ fillColor: old || (!live && !demoTimer) ? '#a06a1b' : '#127550' });
+  if (!demoTimer && (!live || old || !fenceTrust || lastFixAt === null)) resetFenceMonitor();
+  marker?.setStyle({ fillColor: old || (!live && !demoTimer) ? '#a06a1b' : '#2074cf' });
   if (lastFixAt === null) {
-    ui.fix.textContent = fixLost ? 'GPS is searching for satellites. Try a clear view of the sky.' : 'Waiting for a position.';
+    ui.fix.textContent = qualityMessage || (fixLost ? 'GPS is searching for satellites. Try a clear view of the sky.' : 'Waiting for a position.');
   } else if (demoTimer) {
     ui.fix.textContent = 'Simulated GPS fix';
   } else if (!live) {
     ui.fix.textContent = `Last known position · ${trackerWeb ? 'tracker unreachable' : 'USB disconnected'}`;
   } else {
-    ui.fix.textContent = old ? 'Last known position · awaiting a fresh fix' : 'GPS position received';
+    ui.fix.textContent = old ? `Last known position · ${qualityMessage || 'awaiting a fresh fix'}` : 'GPS position received';
   }
 }
 
-function showPosition(reading) {
+function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, outsideConfirmed } = {}) {
   if (reading.satellites !== null) ui.satellites.textContent = reading.satellites;
+  ui.hdop.textContent = reading.hdop > 0 ? reading.hdop.toFixed(1) : '—';
+  fenceTrust = reading.hasFix && trusted;
+  ui['gps-quality'].textContent = demoTimer ? 'Simulated' : fenceTrust ? 'Reliable' : reading.hasFix ? 'Unavailable' : receiverFix ? 'Unreliable' : 'No fix';
   fixLost = !reading.hasFix;
   if (reading.hasFix) {
     const { latitude, longitude } = reading;
@@ -339,7 +490,7 @@ function showPosition(reading) {
       trail.push(point);
       if (trail.length > 300) trail.shift();
       if (map && !marker) {
-        polyline = leaflet.polyline(trail, { color: '#127550', weight: 4 }).addTo(map);
+        polyline = leaflet.polyline(trail, { color: '#2074cf', weight: 4 }).addTo(map);
         marker = leaflet.circleMarker(point, { radius: 9, color: '#fff', weight: 3, fillOpacity: 1 }).addTo(map);
         map.setView(point, 16);
         ui.center.disabled = false;
@@ -351,7 +502,7 @@ function showPosition(reading) {
     ui.latitude.textContent = latitude.toFixed(6);
     ui.longitude.textContent = longitude.toFixed(6);
     ui.updated.textContent = new Date(lastFixAt).toLocaleTimeString();
-    evaluateFence(point);
+    if (fenceTrust) evaluateFence(point, outsideConfirmed);
   }
   updateFixStatus();
 }
@@ -389,7 +540,15 @@ function handleLine(line) {
   ui.log.textContent = lines.join('\n');
   ui.log.scrollTop = ui.log.scrollHeight;
   const reading = parseGpsLine(text);
-  if (reading) showPosition(reading);
+  if (reading?.type === 'GGA') {
+    lastGgaAt = Date.now();
+    const trusted = usbGps.sample(reading, performance.now());
+    qualityMessage = reading.hasFix && !trusted ? 'Waiting for a reliable GPS fix' : '';
+    showPosition({ ...reading, hasFix: reading.hasFix && trusted }, { receiverFix: reading.hasFix });
+  } else if (reading && Date.now() - lastGgaAt > 5000) {
+    qualityMessage = '';
+    showPosition(reading, { trusted: false });
+  }
 }
 
 function stopDemo() {
@@ -484,22 +643,24 @@ async function pollTracker() {
   try {
     const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(3500) });
     if (!response.ok) throw new Error(`Tracker status ${response.status}`);
-    const { gga, utc, chipC, version } = await response.json();
-    const reading = parseGpsLine(gga);
+    const { gga, utc, chipC, version, trusted, latitude, longitude, hdop, fenceRevision, fenceOutside } = await response.json();
+    const raw = parseGpsLine(gga);
     wifiOnline = true;
     showConnection('Wi-Fi connected', directWifi ? 'Connected to the tracker’s own Wi-Fi.' : 'Receiving updates directly from the tracker.');
     ui['tracker-time'].textContent = utc >= 0 ? new Date(utc * 1000).toISOString().slice(11, 19) : '—';
     ui['chip-temperature'].textContent = Number.isFinite(chipC) ? `${chipC.toFixed(1)} °C` : '—';
     ui['firmware-version'].textContent = `v${version}`;
-    if (reading) showPosition(reading);
-    else {
-      ui.satellites.textContent = '—';
-      showPosition({ hasFix: false, satellites: null });
-    }
+    await refreshFences(fenceRevision);
+    const accepted = trusted === true && Number.isFinite(latitude) && Number.isFinite(longitude);
+    qualityMessage = raw?.hasFix && !accepted ? 'Waiting for a reliable GPS fix' : '';
+    if (!raw) ui.satellites.textContent = '—';
+    showPosition({ hasFix: accepted, latitude, longitude, satellites: raw?.satellites ?? null, hdop }, {
+      receiverFix: raw?.hasFix ?? false, outsideConfirmed: fenceOutside,
+    });
   } catch {
     wifiOnline = false;
     showConnection('Disconnected', 'Tracker unreachable. Reconnecting…');
-    for (const key of ['satellites', 'tracker-time', 'chip-temperature']) ui[key].textContent = '—';
+    for (const key of ['satellites', 'hdop', 'gps-quality', 'tracker-time', 'chip-temperature']) ui[key].textContent = '—';
     updateFixStatus();
   } finally {
     setTimeout(pollTracker, 1500);

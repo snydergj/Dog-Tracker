@@ -1,0 +1,21 @@
+#pragma once
+
+#include "GpsStatus.h"
+
+enum class FenceLight { Neutral, Inside, Near, Outside };
+
+class FenceMonitor {
+ public:
+  Coordinates points[40]{};
+  unsigned count = 0;
+  bool keepOut = false;
+
+  void reset();
+  FenceLight update(const GpsStatus &gps, uint32_t now);
+
+ private:
+  uint32_t sampleId_ = 0;
+  uint32_t outsideAt_ = 0;
+  unsigned outsideCount_ = 0;
+  FenceLight light_ = FenceLight::Neutral;
+};

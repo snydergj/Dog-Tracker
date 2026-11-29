@@ -1,5 +1,7 @@
 #pragma once
 
+#include "FenceMonitor.h"
+
 enum class DisplayNetwork { Offline, Joining, Connected, Setup };
 
 struct Dashboard {
@@ -8,6 +10,7 @@ struct Dashboard {
   bool gpsFix;
   float chipCelsius;
   DisplayNetwork network;
+  FenceLight fence;
 };
 
 void startTrackerDisplay();
