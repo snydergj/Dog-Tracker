@@ -35,9 +35,11 @@ WebServer portal(80);
 GpsStatus gpsStatus;
 bool connecting = false;
 bool portalOpen = false;
+bool directOpen = false;
 bool dashboardOpen = false;
 bool checkedForUpdate = false;
 bool buttonHandled = false;
+bool buttonPressed = false;
 unsigned long networkStarted;
 unsigned long lastPortalNotice;
 unsigned long lastDashboardNotice;
@@ -46,6 +48,8 @@ unsigned long restartAt;
 char setupNetwork[24];
 char setupPassword[17];
 char formNonce[17];
+char directNetwork[26];
+char directPassword[13];
 
 void printPortalNotice() {
   Serial.printf("SETUP Wi-Fi: %s | Password: %s | http://192.168.4.1/\n", setupNetwork, setupPassword);
@@ -105,8 +109,9 @@ bool allowDashboardRequest() {
   }
   // Reject DNS rebinding through unrelated names on the local network.
   const String host = portal.hostHeader();
-  if (!host.equalsIgnoreCase(kDashboardDomain) && !host.equalsIgnoreCase("dogtracker.local:80") &&
-      host != WiFi.localIP().toString() && host != WiFi.localIP().toString() + ":80") {
+  const String address = (directOpen ? WiFi.softAPIP() : WiFi.localIP()).toString();
+  const bool namedHost = !directOpen && (host.equalsIgnoreCase(kDashboardDomain) || host.equalsIgnoreCase("dogtracker.local:80"));
+  if (!namedHost && host != address && host != address + ":80") {
     portal.send(403);
     return false;
   }
@@ -163,6 +168,21 @@ void startPortal() {
   printPortalNotice();
 }
 
+bool startDirectWifi() {
+  snprintf(directNetwork, sizeof(directNetwork), "DogTracker-Direct-%06X", static_cast<unsigned>(ESP.getEfuseMac() & 0xffffff));
+  snprintf(directPassword, sizeof(directPassword), "%08X%04X", esp_random(), esp_random() & 0xffff);
+  WiFi.mode(WIFI_AP);
+  if (!WiFi.softAP(directNetwork, directPassword, 1, 0, 2)) {
+    Serial.println("Direct Wi-Fi could not start.");
+    WiFi.mode(WIFI_OFF);
+    return false;
+  }
+  directOpen = dashboardOpen = true;
+  portal.begin();
+  Serial.println("Direct Wi-Fi dashboard at http://192.168.4.1/.");
+  return true;
+}
+
 void updateTask(void *) {
   configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");
   const unsigned long start = millis();
@@ -174,7 +194,9 @@ void updateTask(void *) {
 
 void serviceNetwork() {
   const unsigned long now = millis();
-  if (portalOpen) {
+  if (directOpen) {
+    portal.handleClient();
+  } else if (portalOpen) {
     portal.handleClient();
     if (restartAt && static_cast<long>(now - restartAt) >= 0) ESP.restart();
     if (now - lastPortalNotice >= 10000) printPortalNotice();
@@ -211,12 +233,18 @@ void serviceNetwork() {
   }
 
   if (digitalRead(kUserButton) == HIGH) {
+    const bool requestDirect = buttonPressed && !buttonHandled && now - buttonDown >= 1000 && now - buttonDown < 3000;
+    buttonPressed = false;
     buttonDown = now;
     buttonHandled = false;
-  } else if (!buttonHandled && now - buttonDown >= 3000) {
-    // Restart into setup. An incomplete download never becomes the active image.
-    buttonHandled = true;
-    if (!portalOpen && storage.putBool("setup", true)) ESP.restart();
+    if (requestDirect && (directOpen || storage.putBool("direct", true))) ESP.restart();
+  } else {
+    buttonPressed = true;
+    if (!buttonHandled && now - buttonDown >= 3000) {
+      // Restart into setup. An incomplete download never becomes the active image.
+      buttonHandled = true;
+      if (!portalOpen && storage.putBool("setup", true)) ESP.restart();
+    }
   }
 }
 
@@ -229,7 +257,9 @@ void refreshDashboard(uint32_t now) {
   if (portalOpen) network = DisplayNetwork::Setup;
   else if (connecting) network = DisplayNetwork::Joining;
   else if (WiFi.status() == WL_CONNECTED) network = DisplayNetwork::Connected;
-  drawTrackerDisplay({secondsUtc(now), gpsStatus.satellites(now), gpsStatus.hasFix(now), temperatureRead(), network});
+  const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.hasFix(now), temperatureRead(), network};
+  if (directOpen) drawDirectWifi(status, directNetwork, directPassword);
+  else drawTrackerDisplay(status);
 }
 }
 
@@ -251,18 +281,24 @@ void setup() {
   storage.begin("dog-tracker", false);
   if (storage.getBytesLength("settings") == sizeof(settings)) storage.getBytes("settings", &settings, sizeof(settings));
   const bool forceSetup = storage.getBool("setup", false);
+  const bool forceDirect = storage.getBool("direct", false);
   if (forceSetup) storage.remove("setup");
+  if (forceDirect) storage.remove("direct");
   portal.on("/", HTTP_GET, [] {
     if (portalOpen) showForm();
-    else sendDashboardAsset("text/html; charset=utf-8", dashboard::kIndex);
+    else sendDashboardAsset("text/html; charset=utf-8", directOpen ? dashboard::kDirectIndex : dashboard::kIndex);
   });
   portal.on("/setup", HTTP_POST, saveForm);
   portal.on("/style.css", HTTP_GET, [] { sendDashboardAsset("text/css; charset=utf-8", dashboard::kStyle); });
   portal.on("/app.mjs", HTTP_GET, [] { sendDashboardAsset("text/javascript; charset=utf-8", dashboard::kApp); });
   portal.on("/gps.mjs", HTTP_GET, [] { sendDashboardAsset("text/javascript; charset=utf-8", dashboard::kGps); });
   portal.on("/geofence.mjs", HTTP_GET, [] { sendDashboardAsset("text/javascript; charset=utf-8", dashboard::kGeofence); });
+  portal.on("/leaflet.js", HTTP_GET, [] { sendDashboardAsset("text/javascript; charset=utf-8", dashboard::kLeafletJs); });
+  portal.on("/leaflet.css", HTTP_GET, [] { sendDashboardAsset("text/css; charset=utf-8", dashboard::kLeafletCss); });
+  portal.on("/leaflet-license.txt", HTTP_GET, [] { sendDashboardAsset("text/plain; charset=utf-8", dashboard::kLeafletLicense); });
   portal.on("/api/status", HTTP_GET, sendDashboardStatus);
   WiFi.persistent(false);
+  if (!forceSetup && forceDirect && startDirectWifi()) return;
   if (forceSetup || !settings.network[0]) {
     startPortal();
   } else {

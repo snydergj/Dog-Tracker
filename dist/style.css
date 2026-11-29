@@ -18,6 +18,11 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 23rem)
 .map-panel, aside { border: 1px solid #cddbd4; border-radius: 1rem; overflow: hidden; background: #fff; }
 .map-panel { position: relative; min-height: 31rem; }
 #map { position: absolute; inset: 0; z-index: 0; background: #dceae4; }
+#map[data-view="offline"] {
+  background-color: #e9f2ed;
+  background-image: radial-gradient(#adc3b7 1px, transparent 1px);
+  background-size: 18px 18px;
+}
 #map-view { position: absolute; z-index: 500; top: .625rem; right: .625rem; padding: .2rem; border-radius: .75rem; background: #fff; box-shadow: 0 1px 5px #162d2650; }
 #map-view:not([hidden]) { display: flex; gap: .2rem; }
 #map-view button { min-height: 44px; color: #204638; background: #fff; }
@@ -26,9 +31,18 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 23rem)
 #map-notice { position: absolute; z-index: 500; bottom: 1.5rem; left: 1rem; right: 1rem; width: fit-content; max-width: calc(100% - 2rem); padding: .5rem .75rem; border-radius: .5rem; background: #fff; }
 aside section { padding: 1.15rem; }
 aside section + section { border-top: 1px solid #dce5e0; }
+.alert-options { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin-top: .9rem; }
+.alert-options label { font-size: .9rem; cursor: pointer; }
+#alert-status { font-size: .85rem; }
 aside p { margin-top: .45rem; color: #435c53; }
 .fence-status[data-state="outside"] { background: #fde5df; color: #861f12; padding: .5rem .65rem; border-radius: .45rem; font-weight: 700; }
 .fence-status[data-state="inside"] { color: #0d5c43; font-weight: 650; }
+.fence-status[data-state="near"] { background: #fff2d6; color: #644300; font-weight: 700; }
+.fence-status[data-state="very-near"] { background: #ffe4b4; color: #603c00; font-weight: 700; }
+.fence-status[data-state="edge"], .fence-status[data-state="checking"] { background: #ffe0cb; color: #742d14; font-weight: 700; }
+#fence-overlay { position: absolute; z-index: 500; left: .625rem; right: .625rem; bottom: 1.25rem; width: fit-content; max-width: calc(100% - 1.25rem); border-radius: .55rem; padding: .45rem .65rem; box-shadow: 0 1px 5px #162d2650; }
+#fence-overlay[data-state="inside"] { background: #fff; }
+#map-notice:has(+ #fence-overlay:not([hidden])) { bottom: 5rem; }
 #map[data-drawing="true"] { cursor: crosshair; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; }
 button { font: inherit; font-weight: 650; font-size: .9rem; padding: .55rem .8rem; border: 1px solid transparent; border-radius: .55rem; color: #fff; background: #0d5c43; cursor: pointer; }

@@ -50,6 +50,30 @@ export function insideFence(point, points) {
   return inside;
 }
 
+export function fenceDistanceFeet(point, points) {
+  const [latitude, longitude] = point;
+  const radians = Math.PI / 180;
+  const feetPerDegree = 6371008.8 * radians / 0.3048;
+  const eastScale = feetPerDegree * Math.cos(latitude * radians);
+  const reference = points[0][1];
+  const longitudeOffset = ((reference - longitude + 540) % 360) - 180;
+  const projected = points.map(([lat, lon]) => [
+    (lon - reference + longitudeOffset) * eastScale,
+    (lat - latitude) * feetPerDegree,
+  ]);
+  let nearest = Infinity;
+  for (let i = 0; i < projected.length; i++) {
+    const [x, y] = projected[i];
+    const [endX, endY] = projected[(i + 1) % projected.length];
+    const dx = endX - x;
+    const dy = endY - y;
+    const lengthSquared = dx * dx + dy * dy;
+    const fraction = lengthSquared ? Math.max(0, Math.min(1, -(x * dx + y * dy) / lengthSquared)) : 0;
+    nearest = Math.min(nearest, Math.hypot(x + fraction * dx, y + fraction * dy));
+  }
+  return nearest;
+}
+
 export function trackFenceCrossings() {
   let outsideAt = null;
   let lastReading = null;
@@ -61,6 +85,26 @@ export function trackFenceCrossings() {
       if (inside) return 'inside';
       outsideAt ??= now;
       return now - outsideAt >= 3000 ? 'outside' : 'checking';
+    },
+  };
+}
+
+export function trackFenceAlerts() {
+  const thresholds = [20, 10, 5, 0];
+  let announced = 0;
+  return {
+    reset() { announced = 0; },
+    sample(inside, distance, outsideConfirmed) {
+      if (inside) {
+        // Give each threshold a little room to rearm after the dog retreats.
+        while (announced && distance > thresholds[announced - 1] + 3) announced--;
+      }
+      let level = 0;
+      if (!inside && outsideConfirmed) level = 4;
+      else if (inside) level = thresholds.filter(threshold => threshold > 0 && distance <= threshold).length;
+      if (level <= announced) return 0;
+      announced = level;
+      return level;
     },
   };
 }

@@ -1,10 +1,12 @@
 import { parseGpsLine } from './gps.mjs';
-import { insideFence, trackFenceCrossings, validFence } from './geofence.mjs';
+import { fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validFence } from './geofence.mjs';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const leaflet = window.L;
+const trackerWeb = document.documentElement.hasAttribute('data-tracker-web');
+const directWifi = document.documentElement.hasAttribute('data-direct-wifi');
 const overview = [39, -96];
-const map = leaflet?.map(ui.map).setView(overview, 4);
+const map = leaflet?.map(ui.map, { maxZoom: 19 }).setView(overview, 4);
 const mapNotice = ui['map-notice'];
 if (map) {
   const basemaps = {
@@ -24,10 +26,11 @@ if (map) {
 
   function switchView(view) {
     if (view === activeView) return;
-    if (activeView) basemaps[activeView].remove();
+    basemaps[activeView]?.remove();
     activeView = view;
+    ui.map.dataset.view = view;
     mapNotice.hidden = true;
-    basemaps[view].addTo(map);
+    basemaps[view]?.addTo(map);
     for (const button of viewButtons) {
       button.setAttribute('aria-pressed', String(button.value === view));
     }
@@ -45,7 +48,7 @@ if (map) {
   for (const button of viewButtons) {
     button.addEventListener('click', () => switchView(button.value));
   }
-  switchView('street');
+  switchView(directWifi ? 'offline' : 'street');
   viewControl.hidden = false;
 } else {
   mapNotice.textContent = 'Map library could not load. GPS readings still work.';
@@ -57,7 +60,6 @@ const demonstration = [
   [41.91542, -87.63355], [41.91575, -87.63304], [41.91623, -87.63276],
 ];
 const serialSupported = 'serial' in navigator;
-const trackerWeb = document.documentElement.hasAttribute('data-tracker-web');
 const lines = [];
 const trail = [];
 let marker;
@@ -70,9 +72,78 @@ let wifiOnline = false;
 let setupNoticeAt = 0;
 const fenceStorageKey = 'dog-tracker:geofence';
 const fenceCrossings = trackFenceCrossings();
+const fenceAlerts = trackFenceAlerts();
 let fence = readFence();
 let draftFence;
 let fenceLayer;
+const AudioOutput = window.AudioContext ?? window.webkitAudioContext;
+const speech = window.speechSynthesis;
+const supportsVibration = typeof navigator.vibrate === 'function';
+let audio;
+let alertsEnabled = false;
+
+ui['voice-option'].hidden = !speech;
+ui['vibration-option'].hidden = !supportsVibration;
+
+function soundAlert(level, words) {
+  if (audio?.state === 'running') {
+    for (let pulse = 0; pulse < level; pulse++) {
+      const start = audio.currentTime + pulse * .16;
+      const tone = audio.createOscillator();
+      const volume = audio.createGain();
+      tone.frequency.value = level === 4 ? 940 : 560 + level * 90;
+      volume.gain.setValueAtTime(.0001, start);
+      volume.gain.exponentialRampToValueAtTime(.18, start + .015);
+      volume.gain.exponentialRampToValueAtTime(.0001, start + .10);
+      tone.connect(volume).connect(audio.destination);
+      tone.start(start);
+      tone.stop(start + .11);
+    }
+  }
+  if (ui['voice-alerts'].checked && speech) {
+    const voice = speech.getVoices().find(candidate => candidate.localService && /^en\b/i.test(candidate.lang));
+    if (voice) {
+      speech.cancel();
+      const warning = new SpeechSynthesisUtterance(words);
+      warning.voice = voice;
+      speech.speak(warning);
+    } else {
+      ui['alert-status'].textContent = 'Voice needs an installed English voice. Tones are still available.';
+    }
+  }
+  if (supportsVibration && ui['vibration-alerts'].checked) {
+    navigator.vibrate(Array.from({ length: 2 * level - 1 }, (_, i) => i % 2 ? 80 : 130));
+  }
+}
+
+ui['enable-alerts'].addEventListener('click', async () => {
+  alertsEnabled = !alertsEnabled;
+  const enabled = alertsEnabled;
+  ui['enable-alerts'].setAttribute('aria-pressed', String(enabled));
+  ui['enable-alerts'].textContent = enabled ? 'Mute alerts' : 'Enable alerts';
+  ui['alert-status'].hidden = !enabled;
+  if (!enabled) {
+    speech?.cancel();
+    if (supportsVibration) navigator.vibrate(0);
+    return;
+  }
+  fenceAlerts.reset();
+  ui['alert-status'].textContent = 'Keep this page visible for alerts.';
+  try {
+    if (AudioOutput && !audio) audio = new AudioOutput();
+    if (audio && audio.state !== 'running') await audio.resume();
+  } catch {
+    ui['alert-status'].textContent = 'This browser could not start alert tones.';
+  }
+  if (alertsEnabled) soundAlert(1, 'Fence alerts enabled.');
+});
+
+function notifyFence(inside, distance, outsideConfirmed = false) {
+  if (!alertsEnabled || document.hidden) return;
+  const level = fenceAlerts.sample(inside, distance, outsideConfirmed);
+  if (level === 4) soundAlert(level, `${Math.max(1, Math.round(distance))} feet outside the fence.`);
+  else if (level) soundAlert(level, `Within ${[20, 10, 5][level - 1]} feet of the fence.`);
+}
 
 function readFence() {
   try {
@@ -87,10 +158,15 @@ function fenceStatus(message, state = '') {
   const status = ui['fence-status'];
   if (status.textContent !== message) status.textContent = message;
   status.dataset.state = state;
+  const overlay = ui['fence-overlay'];
+  overlay.hidden = !state;
+  if (state && overlay.textContent !== message) overlay.textContent = message;
+  overlay.dataset.state = state;
 }
 
 function resetFenceMonitor() {
   fenceCrossings.reset();
+  fenceAlerts.reset();
   if (draftFence) return;
   if (!map) fenceStatus('The map needs to load before you can draw a geofence.');
   else if (fence) fenceStatus('Waiting for a fresh GPS position.');
@@ -100,17 +176,21 @@ function resetFenceMonitor() {
 function evaluateFence(point) {
   if (!fence || draftFence) return;
   const inside = insideFence(point, fence);
-  if (demoTimer) {
-    fenceStatus(inside ? 'Demo location is inside the fence.' : 'Demo location is outside the fence.');
+  const distance = fenceDistanceFeet(point, fence);
+  const feet = `${distance.toFixed(distance < 20 ? 1 : 0)} ft`;
+  const prefix = demoTimer ? 'Demo · ' : '';
+  if (inside) {
+    if (!demoTimer) fenceCrossings.sample(true, performance.now());
+    const limit = [5, 10, 20].find(threshold => distance <= threshold);
+    const state = { 5: 'edge', 10: 'very-near', 20: 'near' }[limit] ?? 'inside';
+    const message = limit ? `Within ${limit} ft of fence · ${feet} inside` : `${feet} inside the fence`;
+    fenceStatus(prefix + message, state);
+    notifyFence(true, distance);
     return;
   }
-  const state = fenceCrossings.sample(inside, performance.now());
-  const messages = {
-    inside: 'Tracker is inside the fence.',
-    checking: 'Checking a possible boundary crossing…',
-    outside: 'Geofence alert: tracker is outside the boundary.',
-  };
-  fenceStatus(messages[state], state);
+  const state = demoTimer ? 'outside' : fenceCrossings.sample(false, performance.now());
+  fenceStatus(`${prefix}${feet} outside the fence${state === 'checking' ? ' · checking' : ''}`, state);
+  notifyFence(false, distance, state === 'outside');
 }
 
 function renderFence() {
@@ -118,8 +198,9 @@ function renderFence() {
   ui['draw-fence'].hidden = drawing;
   ui['draw-fence'].disabled = !map;
   ui['draw-fence'].textContent = fence ? 'Redraw fence' : 'Draw fence';
-  for (const key of ['save-fence', 'undo-corner', 'cancel-fence']) ui[key].hidden = !drawing;
+  for (const key of ['save-fence', 'add-fence-fix', 'undo-corner', 'cancel-fence']) ui[key].hidden = !drawing;
   ui['save-fence'].disabled = !draftFence || draftFence.length < 3;
+  ui['add-fence-fix'].disabled = !freshFenceFix();
   ui['undo-corner'].disabled = !draftFence?.length;
   for (const key of ['show-fence', 'remove-fence']) ui[key].hidden = drawing || !fence || !map;
   ui.map.dataset.drawing = drawing;
@@ -149,23 +230,33 @@ function finishFenceEdit() {
 ui['draw-fence'].addEventListener('click', () => {
   draftFence = [];
   fenceCrossings.reset();
-  fenceStatus('Tap the map to add corners in boundary order. Add at least three.');
+  fenceAlerts.reset();
+  fenceStatus('Tap the map or add your current position. Add at least three corners in boundary order.');
   renderFence();
 });
-map?.on('click', ({ latlng }) => {
+function addFenceCorner(point) {
   if (!draftFence) return;
   if (draftFence.length === 40) {
     fenceStatus('A fence can have up to 40 corners.');
     return;
   }
-  const { lat, lng } = latlng.wrap();
-  draftFence.push([lat, lng]);
+  draftFence.push(point);
   fenceStatus(`${draftFence.length} ${draftFence.length === 1 ? 'corner' : 'corners'}. Tap another corner or save the fence.`);
   renderFence();
+}
+map?.on('click', ({ latlng }) => {
+  const { lat, lng } = latlng.wrap();
+  addFenceCorner([lat, lng]);
+});
+function freshFenceFix() {
+  return Boolean((demoTimer || active || wifiOnline) && !fixLost && lastFixAt !== null && Date.now() - lastFixAt <= 10000);
+}
+ui['add-fence-fix'].addEventListener('click', () => {
+  if (freshFenceFix()) addFenceCorner(trail.at(-1));
 });
 ui['undo-corner'].addEventListener('click', () => {
   draftFence.pop();
-  fenceStatus('Tap the map to add corners in boundary order. Add at least three.');
+  fenceStatus('Tap the map or add your current position. Add at least three corners in boundary order.');
   renderFence();
 });
 ui['cancel-fence'].addEventListener('click', finishFenceEdit);
@@ -223,6 +314,7 @@ function updateFixStatus() {
   const stale = lastFixAt !== null && Date.now() - lastFixAt > 10000;
   const old = !demoTimer && (fixLost || stale);
   const live = active || wifiOnline;
+  ui['add-fence-fix'].disabled = !freshFenceFix();
   if (!demoTimer && (!live || old || lastFixAt === null)) resetFenceMonitor();
   marker?.setStyle({ fillColor: old || (!live && !demoTimer) ? '#a06a1b' : '#127550' });
   if (lastFixAt === null) {
@@ -395,7 +487,7 @@ async function pollTracker() {
     const { gga, utc, chipC, version } = await response.json();
     const reading = parseGpsLine(gga);
     wifiOnline = true;
-    showConnection('Wi-Fi connected', 'Receiving updates directly from the tracker.');
+    showConnection('Wi-Fi connected', directWifi ? 'Connected to the tracker’s own Wi-Fi.' : 'Receiving updates directly from the tracker.');
     ui['tracker-time'].textContent = utc >= 0 ? new Date(utc * 1000).toISOString().slice(11, 19) : '—';
     ui['chip-temperature'].textContent = Number.isFinite(chipC) ? `${chipC.toFixed(1)} °C` : '—';
     ui['firmware-version'].textContent = `v${version}`;

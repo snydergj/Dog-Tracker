@@ -17,6 +17,8 @@ jobs:
       version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v4
+      - name: Test geofence distances and alert thresholds
+        run: node tests/geofence.mjs
       - name: Test GPS display readings
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -I firmware/TrackerOTA \

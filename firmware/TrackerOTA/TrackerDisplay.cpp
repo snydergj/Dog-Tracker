@@ -54,6 +54,13 @@ const char *networkLabel(DisplayNetwork status) {
     default: return "WI-FI OFFLINE";
   }
 }
+
+void showFrame() {
+  screen.startWrite();
+  screen.setAddrWindow(0, 0, kScreenWidth, kScreenHeight);
+  screen.writePixels(frame.getBuffer(), kScreenWidth * kScreenHeight);
+  screen.endWrite();
+}
 }
 
 void startTrackerDisplay() {
@@ -107,8 +114,19 @@ void drawTrackerDisplay(const Dashboard &dashboard) {
   const char version[] = "v" TRACKER_VERSION;
   label(154 - (sizeof(version) - 1) * 6, 72, version, kMuted);
 
-  screen.startWrite();
-  screen.setAddrWindow(0, 0, kScreenWidth, kScreenHeight);
-  screen.writePixels(frame.getBuffer(), kScreenWidth * kScreenHeight);
-  screen.endWrite();
+  showFrame();
+}
+
+void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *password) {
+  if (!frame.getBuffer()) return;
+  frame.fillScreen(kBackground);
+  label(7, 7, "DIRECT WI-FI", kText);
+  statusPill(dashboard.gpsFix ? "GPS FIX" : "SEARCH", dashboard.gpsFix ? kMint : kAmber);
+  frame.drawFastHLine(6, 19, 148, kSurface);
+  label(7, 25, name, kText);
+  label(7, 40, "WI-FI PASSWORD", kMuted);
+  label(7, 51, password, kMint, 2);
+  label(7, 71, "192.168.4.1", kMuted);
+  label(118, 71, "v" TRACKER_VERSION, kMuted);
+  showFrame();
 }

@@ -22,6 +22,12 @@ With firmware **v1.0.3** or later, put the phone and the Heltec on the same trus
 
 The Heltec serves the dashboard directly and reports live GPS, UTC time, satellite count, chip temperature and firmware version. Street and satellite tiles still need internet access on the phone. The trail is recorded while the page is open, and the geofence is saved in that browser. The dashboard uses local HTTP and is accessible to devices on the same network. Keep it off the public internet.
 
+### Connect to the Heltec without a router
+
+With **v1.0.5** or later, hold **USER** for about one second and release before three seconds. The tracker restarts into **DIRECT WI-FI** and shows its network name and password on the display. On your phone, join that network, choose to stay connected if the phone reports no internet, and open [http://192.168.4.1/](http://192.168.4.1/) in the regular browser. Hold **USER** for about one second again or tap **RST** to return to your saved home Wi-Fi. Holding **USER** for three seconds still opens Wi-Fi setup.
+
+The direct connection defaults to the **Offline** map. It draws the GPS pin, trail and fence without internet. Street and satellite imagery need internet. A fence saved under your home Wi-Fi address is separate from the fence saved at the direct address.
+
 ## Start the app
 
 From this folder, run `node server.mjs` and open [Dog Tracker](http://127.0.0.1:8787) in desktop Chrome or Edge. Keep the terminal running. The server uses Node.js and has no packages to install. Internet access is needed for Leaflet and the basemap. **Try demo** runs without a board.
@@ -55,8 +61,9 @@ For a Raspberry Pi base station, record the exact LoRa HAT model, radio chip, ba
 ## Draw a geofence
 
 1. Zoom the map to the property and choose **Draw fence**.
-2. Tap at least three corners in boundary order and choose **Save fence**. The browser stores the boundary locally. Use **Show fence** to return to it or **Redraw fence** to replace it.
-3. Keep the app open with a live GPS source. The display flags an outside position after three seconds of continued outside readings. If updates stop or GPS loses its fix, the app waits for a fresh reading.
+2. Tap at least three corners in boundary order and choose **Save fence**. In direct mode you can walk the tracker to each corner and tap **Add current position**. The browser stores the boundary locally. Use **Show fence** to return to it or **Redraw fence** to replace it.
+3. Keep the app open with a live GPS source. It shows the estimated distance to the closest boundary and highlights approaching within 20, 10 and 5 feet. Outside distance appears immediately and the crossing is confirmed after three seconds of continued outside readings. If updates stop or GPS loses its fix, the app waits for a fresh reading.
+4. Tap **Enable alerts** for phone tones. Select **Voice** for spoken warnings if an English voice is installed, and **Vibration** if your browser offers it. Keep the dashboard visible and the phone unlocked. GPS can drift by more than five feet, so use these distances as estimates during the field test.
 
 **Try demo** can check the outline against the example route. Its results are labeled as simulated. The fence is an on-screen alert and physical containment is still needed.
 

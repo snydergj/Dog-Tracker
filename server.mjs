@@ -7,6 +7,9 @@ const files = new Map([
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/gps.mjs', ['gps.mjs', 'text/javascript; charset=utf-8']],
   ['/geofence.mjs', ['geofence.mjs', 'text/javascript; charset=utf-8']],
+  ['/leaflet.js', ['leaflet.js', 'text/javascript; charset=utf-8']],
+  ['/leaflet.css', ['leaflet.css', 'text/css; charset=utf-8']],
+  ['/leaflet-license.txt', ['leaflet-license.txt', 'text/plain; charset=utf-8']],
 ]);
 
 createServer(async (request, response) => {
