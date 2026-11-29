@@ -140,7 +140,7 @@ void sendDashboardStatus() {
 }
 
 void printDashboardNotice() {
-  Serial.printf("Dashboard: http://%s/\n", WiFi.localIP().toString().c_str());
+  Serial.printf("\nDashboard: http://%s/\n", WiFi.localIP().toString().c_str());
   lastDashboardNotice = millis();
 }
 
@@ -235,6 +235,10 @@ void refreshDashboard(uint32_t now) {
 
 void setup() {
   Serial.begin(kBaud);
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  // A USB host can stop reading while the tracker is still serving Wi-Fi.
+  Serial.setTxTimeoutMs(0);
+#endif
   Serial.printf("Dog Tracker firmware %s\n", TRACKER_VERSION);
   pinMode(kGnssPower, OUTPUT);
   digitalWrite(kGnssPower, HIGH);
@@ -272,11 +276,14 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
-  for (int remaining = 256; remaining > 0 && Serial1.available(); --remaining) {
+  uint8_t output[256];
+  size_t count = 0;
+  while (count < sizeof(output) && Serial1.available()) {
     const uint8_t character = Serial1.read();
-    Serial.write(character);
+    output[count++] = character;
     gpsStatus.consume(static_cast<char>(character), now);
   }
+  if (count) Serial.write(output, count);
   serviceNetwork();
   refreshDashboard(now);
   delay(1);
