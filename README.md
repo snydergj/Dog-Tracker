@@ -58,6 +58,8 @@ For a standalone field test, use a second compatible LoRa node as the receiver. 
 
 For a Raspberry Pi base station, record the exact LoRa HAT model, radio chip, band, and whether its interface is SPI or UART. The Pi radio code will depend on those details. A compatible receiver will supply positions to this map and the touchscreen can show the latest fix and its age.
 
+Use the [Raspberry Pi setup guide](pi/README.md) to set up the 7-inch touchscreen and launch the standalone dashboard over Wi-Fi.
+
 ## Draw a geofence
 
 1. Zoom the map to the property and choose **Draw fence**.
@@ -66,6 +68,8 @@ For a Raspberry Pi base station, record the exact LoRa HAT model, radio chip, ba
 4. Tap **Enable alerts** for phone tones. Select **Voice** for spoken warnings if an English voice is installed, and **Vibration** if your browser offers it. Keep the dashboard visible and the phone unlocked. GPS can drift by more than five feet, so use these distances as estimates during the field test.
 
 **Try demo** can check the outline against the example route. Its results are labeled as simulated. The fence is an on-screen alert and physical containment is still needed.
+
+For a circle, choose **Shape → Circle**, tap the map or use the current GPS fix as the center, and enter a **Radius (ft)**. Circle presets use the same alerts and tracker display indicator as polygons.
 
 The Heltec dashboard shows the satellites used, GPS quality, and horizontal dilution of precision (HDOP). HDOP is a satellite-geometry score. Walls, trees and reflected signals can still cause positional error even when the score is low. The USB desktop app keeps its presets in that browser. To move an older desktop fence onto the Heltec, use **Transfer fences → Show copyable code** on the USB dashboard and **Import pasted code** on the Heltec dashboard.
 

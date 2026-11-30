@@ -8,6 +8,7 @@ class FenceMonitor {
  public:
   Coordinates points[40]{};
   unsigned count = 0;
+  double radiusFeet = 0;
   bool keepOut = false;
 
   void reset();

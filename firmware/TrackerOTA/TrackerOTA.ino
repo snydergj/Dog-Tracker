@@ -128,6 +128,15 @@ void sendDashboardAsset(const char *type, const char *asset) {
   if (allowDashboardRequest()) portal.send_P(200, type, asset);
 }
 
+bool readFencePoint(const cJSON *point, Coordinates &coordinates) {
+  const cJSON *lat = cJSON_GetArrayItem(point, 0);
+  const cJSON *lon = cJSON_GetArrayItem(point, 1);
+  if (!cJSON_IsArray(point) || cJSON_GetArraySize(point) != 2 || !cJSON_IsNumber(lat) || !cJSON_IsNumber(lon) ||
+      fabs(lat->valuedouble) > 90 || fabs(lon->valuedouble) > 180) return false;
+  coordinates = {lat->valuedouble, lon->valuedouble};
+  return true;
+}
+
 bool readFenceDocument(const cJSON *document, FenceMonitor &monitor, uint32_t &revision) {
   const cJSON *rev = cJSON_GetObjectItemCaseSensitive(document, "revision");
   const cJSON *active = cJSON_GetObjectItemCaseSensitive(document, "active");
@@ -142,24 +151,32 @@ bool readFenceDocument(const cJSON *document, FenceMonitor &monitor, uint32_t &r
     const cJSON *preset = cJSON_GetArrayItem(presets, i);
     const cJSON *name = cJSON_GetObjectItemCaseSensitive(preset, "name");
     const cJSON *mode = cJSON_GetObjectItemCaseSensitive(preset, "mode");
-    const cJSON *points = cJSON_GetObjectItemCaseSensitive(preset, "points");
+    const cJSON *shape = cJSON_GetObjectItemCaseSensitive(preset, "shape");
     if (!cJSON_IsString(name) || !*name->valuestring || strlen(name->valuestring) > 120 ||
-        !cJSON_IsString(mode) || (strcmp(mode->valuestring, "inside") && strcmp(mode->valuestring, "outside")) ||
-        !cJSON_IsArray(points)) return false;
+        !cJSON_IsString(mode) || (strcmp(mode->valuestring, "inside") && strcmp(mode->valuestring, "outside"))) return false;
+    const bool selected = i == active->valueint;
+    if (selected) monitor.keepOut = !strcmp(mode->valuestring, "outside");
+    if (cJSON_IsString(shape) && !strcmp(shape->valuestring, "circle")) {
+      Coordinates center;
+      const cJSON *radius = cJSON_GetObjectItemCaseSensitive(preset, "radiusFeet");
+      if (!cJSON_IsNumber(radius) || radius->valuedouble < 1 || radius->valuedouble > 100000 ||
+          !readFencePoint(cJSON_GetObjectItemCaseSensitive(preset, "center"), center)) return false;
+      if (selected) {
+        monitor.points[0] = center;
+        monitor.radiusFeet = radius->valuedouble;
+      }
+      continue;
+    }
+    const cJSON *points = cJSON_GetObjectItemCaseSensitive(preset, "points");
+    if ((shape && (!cJSON_IsString(shape) || strcmp(shape->valuestring, "polygon"))) || !cJSON_IsArray(points)) return false;
     const int vertices = cJSON_GetArraySize(points);
     if (vertices < 3 || vertices > 40) return false;
     for (int j = 0; j < vertices; ++j) {
-      const cJSON *point = cJSON_GetArrayItem(points, j);
-      const cJSON *lat = cJSON_GetArrayItem(point, 0);
-      const cJSON *lon = cJSON_GetArrayItem(point, 1);
-      if (!cJSON_IsArray(point) || cJSON_GetArraySize(point) != 2 || !cJSON_IsNumber(lat) || !cJSON_IsNumber(lon) ||
-          fabs(lat->valuedouble) > 90 || fabs(lon->valuedouble) > 180) return false;
-      if (i == active->valueint) monitor.points[j] = {lat->valuedouble, lon->valuedouble};
+      Coordinates coordinates;
+      if (!readFencePoint(cJSON_GetArrayItem(points, j), coordinates)) return false;
+      if (selected) monitor.points[j] = coordinates;
     }
-    if (i == active->valueint) {
-      monitor.count = vertices;
-      monitor.keepOut = !strcmp(mode->valuestring, "outside");
-    }
+    if (selected) monitor.count = vertices;
   }
   return true;
 }

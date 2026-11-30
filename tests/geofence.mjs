@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
-import { fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings } from '../dist/geofence.mjs';
+import { circleBoundaryFeet, fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validCircle } from '../dist/geofence.mjs';
 
 const degreePerFoot = 0.3048 * 180 / (6371008.8 * Math.PI);
 const point = (north, east) => [north * degreePerFoot, east * degreePerFoot];
 const fence = [point(0, 0), point(0, 100), point(100, 100), point(100, 0)];
+assert.equal(validCircle(point(0, 0), 100), true);
+assert.equal(validCircle([91, 0], 100), false);
+assert.equal(validCircle(point(0, 0), 0), false);
+assert.equal(validCircle(point(0, 0), 100001), false);
+assert.equal(circleBoundaryFeet(point(0, 0), point(0, 0), 100), -100);
+assert.ok(Math.abs(circleBoundaryFeet(point(105, 0), point(0, 0), 100) - 5) < .001);
+assert.ok(Math.abs(circleBoundaryFeet([0, -179.9999], [0, 179.9999], 100) + 27.037) < .01);
 for (const [north, east, inside, distance] of [
   [20, 50, true, 20], [10, 50, true, 10], [5, 50, true, 5],
   [0, 50, true, 0], [-12, 50, false, 12], [-3, -4, false, 5],

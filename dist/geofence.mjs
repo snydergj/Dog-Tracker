@@ -1,4 +1,23 @@
 const epsilon = 1e-12;
+const earthRadiusFeet = 6371008.8 / 0.3048;
+
+function validPoint(point) {
+  return Array.isArray(point) && point.length === 2 && point.every(Number.isFinite) &&
+    Math.abs(point[0]) <= 90 && Math.abs(point[1]) <= 180;
+}
+
+export function validCircle(center, radiusFeet) {
+  return validPoint(center) && Number.isFinite(radiusFeet) && radiusFeet >= 1 && radiusFeet <= 100000;
+}
+
+// Positive on the outside, negative on the inside.
+export function circleBoundaryFeet(point, center, radiusFeet) {
+  const radians = Math.PI / 180;
+  const halfLat = (point[0] - center[0]) * radians / 2;
+  const halfLon = (point[1] - center[1]) * radians / 2;
+  const arc = Math.sin(halfLat) ** 2 + Math.cos(point[0] * radians) * Math.cos(center[0] * radians) * Math.sin(halfLon) ** 2;
+  return 2 * earthRadiusFeet * Math.asin(Math.sqrt(Math.min(1, arc))) - radiusFeet;
+}
 
 function orientation(a, b, p) {
   const cross = (b[1] - a[1]) * (p[0] - a[0]) - (b[0] - a[0]) * (p[1] - a[1]);
@@ -17,8 +36,7 @@ function intersects(a, b, c, d) {
 
 export function validFence(points) {
   if (!Array.isArray(points) || points.length < 3 || points.length > 40 ||
-      !points.every(point => Array.isArray(point) && point.length === 2 &&
-        point.every(Number.isFinite) && Math.abs(point[0]) <= 90 && Math.abs(point[1]) <= 180) ||
+      !points.every(validPoint) ||
       new Set(points.map(point => point.join(','))).size !== points.length) return false;
   const longitudes = points.map(point => point[1]);
   if (Math.max(...longitudes) - Math.min(...longitudes) >= 180) return false;
@@ -53,7 +71,7 @@ export function insideFence(point, points) {
 export function fenceDistanceFeet(point, points) {
   const [latitude, longitude] = point;
   const radians = Math.PI / 180;
-  const feetPerDegree = 6371008.8 * radians / 0.3048;
+  const feetPerDegree = earthRadiusFeet * radians;
   const eastScale = feetPerDegree * Math.cos(latitude * radians);
   const reference = points[0][1];
   const longitudeOffset = ((reference - longitude + 540) % 360) - 180;

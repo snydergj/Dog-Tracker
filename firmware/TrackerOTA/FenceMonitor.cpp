@@ -2,21 +2,20 @@
 
 #include <math.h>
 
-void FenceMonitor::reset() {
-  sampleId_ = outsideAt_ = outsideCount_ = 0;
-  light_ = FenceLight::Neutral;
+namespace {
+constexpr double kRadians = 0.017453292519943295;
+constexpr double kEarthRadiusFeet = 6371008.8 / 0.3048;
+
+double circleBoundaryFeet(Coordinates point, Coordinates center, double radius) {
+  const double north = sin((point.latitude - center.latitude) * kRadians / 2);
+  const double east = sin((point.longitude - center.longitude) * kRadians / 2);
+  const double arc = north * north + cos(point.latitude * kRadians) * cos(center.latitude * kRadians) * east * east;
+  return 2 * kEarthRadiusFeet * asin(sqrt(fmin(1, arc))) - radius;
 }
 
-FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
-  if (count < 3 || !gps.trusted(now)) {
-    reset();
-    return light_;
-  }
-  if (sampleId_ == gps.sampleId()) return light_;
-  sampleId_ = gps.sampleId();
-  const Coordinates point = gps.position();
-  constexpr double kFeetPerDegree = 364813.2544;
-  const double east = kFeetPerDegree * cos(point.latitude * 0.017453292519943295);
+double polygonBoundaryFeet(Coordinates point, const Coordinates *points, unsigned count) {
+  constexpr double kFeetPerDegree = kEarthRadiusFeet * kRadians;
+  const double east = kFeetPerDegree * cos(point.latitude * kRadians);
   const double reference = points[0].longitude;
   const double offset = remainder(reference - point.longitude, 360);
   double distance = INFINITY;
@@ -33,6 +32,26 @@ FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
     distance = fmin(distance, hypot(x + fraction * dx, y + fraction * dy));
     if ((y > 0) != (y + dy > 0) && x - y * dx / dy > 0) inside = !inside;
   }
+  return inside ? -distance : distance;
+}
+}
+
+void FenceMonitor::reset() {
+  sampleId_ = outsideAt_ = outsideCount_ = 0;
+  light_ = FenceLight::Neutral;
+}
+
+FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
+  if ((radiusFeet == 0 && count < 3) || !gps.trusted(now)) {
+    reset();
+    return light_;
+  }
+  if (sampleId_ == gps.sampleId()) return light_;
+  sampleId_ = gps.sampleId();
+  const Coordinates point = gps.position();
+  const double boundary = radiusFeet > 0 ? circleBoundaryFeet(point, points[0], radiusFeet) : polygonBoundaryFeet(point, points, count);
+  const double distance = fabs(boundary);
+  const bool inside = boundary <= 0;
   const bool allowed = distance < .01 || (keepOut ? !inside : inside);
   if (allowed) {
     outsideCount_ = 0;

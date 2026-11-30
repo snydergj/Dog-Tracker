@@ -1,5 +1,5 @@
 import { parseGpsLine, trackGpsQuality, trackTrailMovement } from './gps.mjs';
-import { fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validFence } from './geofence.mjs';
+import { circleBoundaryFeet, fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validCircle, validFence } from './geofence.mjs';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const leaflet = window.L;
@@ -84,7 +84,7 @@ const presetStorageKey = 'dog-tracker:fence-presets';
 const emptyPresets = { revision: 0, active: -1, presets: [] };
 const legacyFence = readFence();
 let fenceBook = trackerWeb ? emptyPresets : readFenceBook();
-let fence = fenceBook.presets[fenceBook.active]?.points;
+let fence = fenceBook.presets[fenceBook.active];
 let draftFence;
 let draftIndex = -1;
 let draftRevision = 0;
@@ -173,7 +173,8 @@ function validFenceBook(book) {
   return book && Number.isInteger(book.revision) && book.revision >= 0 && Number.isInteger(book.active) &&
     Array.isArray(book.presets) && book.presets.length <= 6 && book.active >= -1 && book.active < book.presets.length &&
     book.presets.every(preset => preset && typeof preset.name === 'string' && preset.name.trim() && preset.name.length <= 30 &&
-      ['inside', 'outside'].includes(preset.mode) && validFence(preset.points));
+      ['inside', 'outside'].includes(preset.mode) && (preset.shape === 'circle' ? validCircle(preset.center, preset.radiusFeet) :
+        (preset.shape === undefined || preset.shape === 'polygon') && validFence(preset.points)));
 }
 
 function readFenceBook() {
@@ -192,7 +193,7 @@ function fenceSaveStatus(message) {
 
 function applyFenceBook(next) {
   fenceBook = next;
-  fence = next.presets[next.active]?.points;
+  fence = next.presets[next.active];
   renderFence();
   resetFenceMonitor();
   if (freshFenceFix() && !trackerWeb) evaluateFence(latestPoint);
@@ -203,9 +204,11 @@ async function saveFenceBook(next) {
   savingFences = true;
   renderFence();
   try {
-    next = { ...next, presets: next.presets.map(preset => ({ ...preset,
-      points: preset.points.map(point => point.map(value => Number(value.toFixed(7)))),
-    })) };
+    if (!validFenceBook(next)) return false;
+    const roundPoint = point => point.map(value => Number(value.toFixed(7)));
+    next = { ...next, presets: next.presets.map(preset => preset.shape === 'circle' ?
+      { name: preset.name, mode: preset.mode, shape: 'circle', center: roundPoint(preset.center), radiusFeet: preset.radiusFeet } :
+      { name: preset.name, mode: preset.mode, points: preset.points.map(roundPoint) }) };
     if (!validFenceBook(next)) {
       fenceSaveStatus('The boundary needs distinct corners with no crossing edges.');
       return false;
@@ -274,9 +277,11 @@ function resetFenceMonitor() {
 
 function evaluateFence(point, outsideConfirmed) {
   if (!fence || draftFence) return;
-  const inside = insideFence(point, fence);
-  const distance = fenceDistanceFeet(point, fence);
-  const keepOut = fenceBook.presets[fenceBook.active]?.mode === 'outside';
+  const circle = fence.shape === 'circle';
+  const boundary = circle ? circleBoundaryFeet(point, fence.center, fence.radiusFeet) : null;
+  const inside = circle ? boundary <= 0 : insideFence(point, fence.points);
+  const distance = circle ? Math.abs(boundary) : fenceDistanceFeet(point, fence.points);
+  const keepOut = fence.mode === 'outside';
   const allowed = distance < .01 || (keepOut ? !inside : inside);
   const feet = `${distance.toFixed(distance < 20 ? 1 : 0)} ft`;
   const prefix = demoTimer ? 'Demo · ' : '';
@@ -298,6 +303,9 @@ function evaluateFence(point, outsideConfirmed) {
 
 function renderFence() {
   const drawing = Boolean(draftFence);
+  const circle = drawing ? ui['fence-shape'].value === 'circle' : fence?.shape === 'circle';
+  const center = drawing ? draftFence[0] : fence?.center;
+  const radius = drawing ? ui['fence-radius'].valueAsNumber : fence?.radiusFeet;
   ui['draw-fence'].hidden = drawing;
   ui['draw-fence'].disabled = !map || !loadedFences || savingFences || (!fence && fenceBook.presets.length >= 6);
   ui['draw-fence'].textContent = fence ? 'Redraw fence' : 'Draw fence';
@@ -310,8 +318,11 @@ function renderFence() {
   pick.value = String(fenceBook.active);
   pick.disabled = savingFences;
   ui['fence-fields'].hidden = !drawing;
+  ui['radius-field'].hidden = !drawing || !circle;
   for (const key of ['save-fence', 'add-fence-fix', 'undo-corner', 'cancel-fence']) ui[key].hidden = !drawing;
-  ui['save-fence'].disabled = savingFences || !draftFence || draftFence.length < 3;
+  ui['save-fence'].disabled = savingFences || !drawing || (circle ? !validCircle(center, radius) : draftFence.length < 3);
+  ui['add-fence-fix'].textContent = circle ? 'Use current position as center' : 'Add current position';
+  ui['undo-corner'].textContent = circle ? 'Clear center' : 'Undo corner';
   ui['add-fence-fix'].disabled = !freshFenceFix();
   ui['undo-corner'].disabled = savingFences || !draftFence?.length;
   ui['cancel-fence'].disabled = savingFences;
@@ -322,12 +333,13 @@ function renderFence() {
   fenceLayer?.remove();
   fenceLayer = undefined;
 
-  const points = draftFence ?? fence;
+  const points = circle ? (center ? [center] : []) : (draftFence ?? fence?.points);
   if (!map || !points?.length) return;
   const color = drawing ? '#a3e6a0' : '#8fda8c';
   const options = { color, fillOpacity: .12, weight: 3, interactive: false };
-  fenceLayer = leaflet.layerGroup().addTo(map);
-  if (points.length >= 3) leaflet.polygon(points, options).addTo(fenceLayer);
+  fenceLayer = leaflet.featureGroup().addTo(map);
+  if (circle && validCircle(center, radius)) leaflet.circle(center, { ...options, radius: radius * .3048 }).addTo(fenceLayer);
+  else if (points.length >= 3) leaflet.polygon(points, options).addTo(fenceLayer);
   else if (points.length === 2) leaflet.polyline(points, options).addTo(fenceLayer);
   if (drawing) {
     for (const point of points) leaflet.circleMarker(point, { ...options, radius: 4, fillOpacity: 1 }).addTo(fenceLayer);
@@ -345,20 +357,39 @@ function finishFenceEdit() {
 function startFence(index) {
   draftIndex = index;
   draftRevision = fenceBook.revision;
-  draftFence = [];
   const preset = fenceBook.presets[index];
+  draftFence = preset?.shape === 'circle' ? [preset.center] : [];
   ui['fence-name'].value = preset?.name ?? (fenceBook.presets.length ? '' : 'Property boundary');
   ui['fence-mode'].value = preset?.mode ?? 'inside';
+  ui['fence-shape'].value = preset?.shape ?? 'polygon';
+  ui['fence-radius'].value = preset?.radiusFeet ?? 100;
   fenceSaveStatus('');
   fenceCrossings.reset();
   fenceAlerts.reset();
-  fenceStatus('Tap the map or add your current position. Add at least three corners in boundary order.');
+  fenceDrawingHint();
   renderFence();
 }
 ui['draw-fence'].addEventListener('click', () => startFence(fenceBook.active));
 ui['new-fence'].addEventListener('click', () => startFence(-1));
+function fenceDrawingHint() {
+  fenceStatus(ui['fence-shape'].value === 'circle' ? 'Set the radius in feet. Tap the map or use your current position to place the center.' :
+    'Tap the map or add your current position. Add at least three corners in boundary order.');
+}
+ui['fence-shape'].addEventListener('change', () => {
+  if (!draftFence || savingFences) return;
+  draftFence.length = 0;
+  fenceDrawingHint();
+  renderFence();
+});
+ui['fence-radius'].addEventListener('input', renderFence);
 function addFenceCorner(point) {
   if (!draftFence || savingFences) return;
+  if (ui['fence-shape'].value === 'circle') {
+    draftFence = [point];
+    fenceStatus('Center set. Adjust the radius or tap to move the center.');
+    renderFence();
+    return;
+  }
   if (draftFence.length === 40) {
     fenceStatus('A fence can have up to 40 corners.');
     return;
@@ -379,13 +410,17 @@ ui['add-fence-fix'].addEventListener('click', () => {
 });
 ui['undo-corner'].addEventListener('click', () => {
   draftFence.pop();
-  fenceStatus('Tap the map or add your current position. Add at least three corners in boundary order.');
+  fenceDrawingHint();
   renderFence();
 });
 ui['cancel-fence'].addEventListener('click', finishFenceEdit);
 ui['save-fence'].addEventListener('click', async () => {
-  if (!validFence(draftFence)) {
-    fenceStatus('Use distinct corners around a single boundary with no crossing edges.');
+  const circle = ui['fence-shape'].value === 'circle';
+  const center = draftFence?.[0];
+  const radiusFeet = ui['fence-radius'].valueAsNumber;
+  if (circle ? !validCircle(center, radiusFeet) : !validFence(draftFence)) {
+    fenceStatus(circle ? 'Choose a center and a radius from 1 to 100,000 feet.' :
+      'Use distinct corners around a single boundary with no crossing edges.');
     return;
   }
   const name = ui['fence-name'].value.trim();
@@ -399,11 +434,12 @@ ui['save-fence'].addEventListener('click', async () => {
   }
   const presets = [...fenceBook.presets];
   const active = draftIndex < 0 ? presets.length : draftIndex;
-  presets[active] = { name, mode: ui['fence-mode'].value, points: draftFence };
+  const mode = ui['fence-mode'].value;
+  presets[active] = circle ? { name, mode, shape: 'circle', center, radiusFeet } : { name, mode, points: draftFence };
   if (await saveFenceBook({ ...fenceBook, presets, active })) finishFenceEdit();
 });
 ui['fence-preset'].addEventListener('change', () => saveFenceBook({ ...fenceBook, active: Number(ui['fence-preset'].value) }));
-ui['show-fence'].addEventListener('click', () => map.fitBounds(fence, { padding: [24, 24], maxZoom: 22 }));
+ui['show-fence'].addEventListener('click', () => map.fitBounds(fenceLayer.getBounds(), { padding: [24, 24], maxZoom: 22 }));
 ui['remove-fence'].addEventListener('click', () => {
   const presets = fenceBook.presets.filter((_, index) => index !== fenceBook.active);
   saveFenceBook({ ...fenceBook, presets, active: -1 });

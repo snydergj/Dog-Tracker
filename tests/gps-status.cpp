@@ -70,4 +70,25 @@ int main() {
   assert(moving.trusted(11000) && monitor.update(moving, 11000) == FenceLight::Inside);
   receive(moving, "GNGGA,123456.00,4100.005,N,08700.000,W,1,04,3.5,0,M,0,M,,", 12000);
   assert(!moving.trusted(12000) && moving.hdop(12000) == 3.5 && monitor.update(moving, 12000) == FenceLight::Neutral);
+
+  GpsStatus aroundCircle;
+  FenceMonitor circle;
+  circle.points[0] = {41.0000833333, -87};
+  circle.radiusFeet = 25;
+  receive(aroundCircle, inside, 1000);
+  receive(aroundCircle, inside, 2000);
+  receive(aroundCircle, inside, 3000);
+  assert(circle.update(aroundCircle, 3000) == FenceLight::Inside);
+  receive(aroundCircle, near, 4000);
+  assert(circle.update(aroundCircle, 4000) == FenceLight::Near);
+  receive(aroundCircle, outside, 5000);
+  assert(circle.update(aroundCircle, 5000) == FenceLight::Near);
+  receive(aroundCircle, outside, 6500);
+  assert(circle.update(aroundCircle, 6500) == FenceLight::Near);
+  receive(aroundCircle, outside, 8000);
+  assert(circle.update(aroundCircle, 8000) == FenceLight::Outside);
+  circle.keepOut = true;
+  circle.reset();
+  assert(circle.update(aroundCircle, 8000) == FenceLight::Near);
+  assert(circle.update(aroundCircle, 13000) == FenceLight::Neutral);
 }
