@@ -5,6 +5,8 @@
 #include <WiFi.h>
 #include <cJSON.h>
 #include <esp_random.h>
+#include <esp_system.h>
+#include <string.h>
 
 #include "DashboardAssets.h"
 #include "GpsStatus.h"
@@ -22,6 +24,7 @@ constexpr unsigned long kJoinTimeout = 25000;
 constexpr unsigned long kPortalTimeout = 300000;
 constexpr char kDashboardHost[] = "dogtracker";
 constexpr char kDashboardDomain[] = "dogtracker.local";
+constexpr char kDirectPasswordKey[] = "direct-pass";
 
 struct Settings {
   char network[33];
@@ -247,6 +250,8 @@ void sendDashboardStatus() {
       cJSON_AddBoolToObject(status, "fenceOutside", fenceLight == FenceLight::Outside) &&
       cJSON_AddNumberToObject(status, "utc", secondsUtc(now)) &&
       cJSON_AddNumberToObject(status, "chipC", temperatureRead()) &&
+      cJSON_AddNumberToObject(status, "uptimeSeconds", now / 1000) &&
+      cJSON_AddNumberToObject(status, "directClients", directOpen ? WiFi.softAPgetStationNum() : -1) &&
       cJSON_AddStringToObject(status, "version", TRACKER_VERSION) &&
       cJSON_PrintPreallocated(status, body, sizeof(body), false);
   cJSON_Delete(status);
@@ -278,11 +283,24 @@ void startPortal() {
   printPortalNotice();
 }
 
+bool loadDirectPassword() {
+  constexpr size_t length = sizeof(directPassword) - 1;
+  if (storage.isKey(kDirectPasswordKey) &&
+      storage.getBytes(kDirectPasswordKey, directPassword, length) == length &&
+      strspn(directPassword, "0123456789ABCDEF") == length) return true;
+  snprintf(directPassword, sizeof(directPassword), "%08X%04X", esp_random(), esp_random() & 0xffff);
+  return storage.putBytes(kDirectPasswordKey, directPassword, length) == length;
+}
+
 bool startDirectWifi() {
   snprintf(directNetwork, sizeof(directNetwork), "DogTracker-Direct-%06X", static_cast<unsigned>(ESP.getEfuseMac() & 0xffffff));
-  snprintf(directPassword, sizeof(directPassword), "%08X%04X", esp_random(), esp_random() & 0xffff);
   WiFi.mode(WIFI_AP);
-  if (!WiFi.softAP(directNetwork, directPassword, 1, 0, 2)) {
+  if (!loadDirectPassword()) {
+    Serial.println("Direct Wi-Fi could not save its password.");
+    WiFi.mode(WIFI_OFF);
+    return false;
+  }
+  if (!WiFi.softAP(directNetwork, directPassword, 1, 0, 4)) {
     Serial.println("Direct Wi-Fi could not start.");
     WiFi.mode(WIFI_OFF);
     return false;
@@ -347,7 +365,7 @@ void serviceNetwork() {
     buttonPressed = false;
     buttonDown = now;
     buttonHandled = false;
-    if (requestDirect && (directOpen || storage.putBool("direct", true))) ESP.restart();
+    if (requestDirect && storage.putBool("direct", !directOpen)) ESP.restart();
   } else {
     buttonPressed = true;
     if (!buttonHandled && now - buttonDown >= 3000) {
@@ -368,8 +386,15 @@ void refreshDashboard(uint32_t now) {
   else if (connecting) network = DisplayNetwork::Joining;
   else if (WiFi.status() == WL_CONNECTED) network = DisplayNetwork::Connected;
   const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.trusted(now), temperatureRead(), network, fenceLight};
-  if (directOpen) drawDirectWifi(status, directNetwork, directPassword);
-  else drawTrackerDisplay(status);
+  if (directOpen) {
+    static int lastClients = -1;
+    const int clients = WiFi.softAPgetStationNum();
+    if (clients != lastClients) {
+      Serial.printf("\nDirect Wi-Fi clients: %d (uptime %lu s)\n", clients, static_cast<unsigned long>(now / 1000));
+      lastClients = clients;
+    }
+    drawDirectWifi(status, directNetwork, directPassword, clients);
+  } else drawTrackerDisplay(status);
 }
 }
 
@@ -380,6 +405,7 @@ void setup() {
   Serial.setTxTimeoutMs(0);
 #endif
   Serial.printf("Dog Tracker firmware %s\n", TRACKER_VERSION);
+  Serial.printf("Reset reason: %d\n", static_cast<int>(esp_reset_reason()));
   pinMode(kGnssPower, OUTPUT);
   digitalWrite(kGnssPower, HIGH);
   Serial1.setRxBufferSize(2048);
@@ -402,8 +428,10 @@ void setup() {
   if (storage.getBytesLength("settings") == sizeof(settings)) storage.getBytes("settings", &settings, sizeof(settings));
   const bool forceSetup = storage.getBool("setup", false);
   const bool forceDirect = storage.getBool("direct", false);
-  if (forceSetup) storage.remove("setup");
-  if (forceDirect) storage.remove("direct");
+  if (forceSetup) {
+    storage.remove("setup");
+    if (forceDirect) storage.remove("direct");
+  }
   portal.on("/", HTTP_GET, [] {
     if (portalOpen) showForm();
     else sendDashboardAsset("text/html; charset=utf-8", directOpen ? dashboard::kDirectIndex : dashboard::kIndex);

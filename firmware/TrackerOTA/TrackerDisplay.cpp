@@ -126,15 +126,20 @@ void drawTrackerDisplay(const Dashboard &dashboard) {
   showFrame();
 }
 
-void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *password) {
+void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *password, int clients) {
   if (!frame.getBuffer()) return;
   frame.fillScreen(kBackground);
   label(7, 7, "DIRECT WI-FI", kText);
   statusPill(dashboard.gpsFix ? "GPS FIX" : "SEARCH", dashboard.gpsFix ? kMint : kAmber);
   frame.drawFastHLine(6, 19, 148, kSurface);
-  label(7, 25, name, kText);
-  label(7, 40, "WI-FI PASSWORD", kMuted);
-  label(7, 51, password, kMint, 2);
+  label(7, 23, name, kText);
+  label(7, 33, "PASSWORD", kMuted);
+  label(7, 43, password, kMint, 2);
+  char reading[16] = "SATS --";
+  if (dashboard.satellites >= 0) snprintf(reading, sizeof(reading), "SATS %d", dashboard.satellites);
+  label(7, 61, reading, dashboard.gpsFix ? kMint : kAmber);
+  snprintf(reading, sizeof(reading), "DEVICES %d", clients);
+  label(86, 61, reading, clients ? kMint : kMuted);
   label(7, 71, "192.168.4.1", kMuted);
   fenceIndicator(dashboard.fence);
   label(118, 71, "v" TRACKER_VERSION, kMuted);

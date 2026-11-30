@@ -683,10 +683,17 @@ async function pollTracker() {
   try {
     const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(3500) });
     if (!response.ok) throw new Error(`Tracker status ${response.status}`);
-    const { gga, utc, chipC, version, trusted, latitude, longitude, hdop, fenceRevision, fenceOutside, sample } = await response.json();
+    const { gga, utc, chipC, version, trusted, latitude, longitude, hdop, fenceRevision, fenceOutside, sample,
+      directClients, uptimeSeconds } = await response.json();
     const raw = parseGpsLine(gga);
     wifiOnline = true;
     showConnection('Wi-Fi connected', directWifi ? 'Connected to the tracker’s own Wi-Fi.' : 'Receiving updates directly from the tracker.');
+    const details = ui['connection-details'];
+    details.hidden = !Number.isInteger(uptimeSeconds);
+    if (!details.hidden) {
+      const uptime = `${Math.floor(uptimeSeconds / 60)}m ${uptimeSeconds % 60}s uptime`;
+      details.textContent = directClients >= 0 ? `${directClients} connected ${directClients === 1 ? 'device' : 'devices'} · ${uptime}` : uptime;
+    }
     ui['tracker-time'].textContent = utc >= 0 ? new Date(utc * 1000).toISOString().slice(11, 19) : '—';
     ui['chip-temperature'].textContent = Number.isFinite(chipC) ? `${chipC.toFixed(1)} °C` : '—';
     ui['firmware-version'].textContent = `v${version}`;
@@ -699,6 +706,7 @@ async function pollTracker() {
     });
   } catch {
     wifiOnline = false;
+    ui['connection-details'].hidden = true;
     movement.pause();
     showConnection('Disconnected', 'Tracker unreachable. Reconnecting…');
     for (const key of ['satellites', 'hdop', 'gps-quality', 'tracker-time', 'chip-temperature']) ui[key].textContent = '—';

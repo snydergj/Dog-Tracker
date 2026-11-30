@@ -24,7 +24,9 @@ The Heltec serves the dashboard directly and reports live GPS, UTC time, satelli
 
 ### Connect to the Heltec without a router
 
-With **v1.0.5** or later, hold **USER** for about one second and release before three seconds. The tracker restarts into **DIRECT WI-FI** and shows its network name and password on the display. On your phone, join that network, choose to stay connected if the phone reports no internet, and open [http://192.168.4.1/](http://192.168.4.1/) in the regular browser. Hold **USER** for about one second again or tap **RST** to return to your saved home Wi-Fi. Holding **USER** for three seconds still opens Wi-Fi setup.
+Hold **USER** for about one second and release before three seconds. The tracker restarts into **DIRECT WI-FI** and shows its network name, password, satellites used and connected-device count. Join that network on your phone, choose to stay connected if the phone reports no internet, and open [http://192.168.4.1/](http://192.168.4.1/) in the regular browser.
+
+Since **v1.0.9**, the tracker saves its Direct Wi-Fi password and remembers Direct Wi-Fi mode across power cycles. Enter the displayed password once after updating. Hold **USER** for about one second again to return to your saved home Wi-Fi and check for firmware updates. Holding **USER** for three seconds opens Wi-Fi setup. When debugging a drop, check the client count and dashboard uptime. Uptime that restarts from zero indicates a device reboot. The USB serial log reports the reset reason and changes in Direct Wi-Fi client count.
 
 The direct connection defaults to the **Offline** map. It draws the GPS pin, trail and fence without internet. Street and satellite imagery need internet. Since v1.0.6, the tracker shares its saved presets across home Wi-Fi and the direct connection.
 

@@ -15,4 +15,4 @@ struct Dashboard {
 
 void startTrackerDisplay();
 void drawTrackerDisplay(const Dashboard &dashboard);
-void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *password);
+void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *password, int clients);
