@@ -65,3 +65,47 @@ export function trackGpsQuality() {
     },
   };
 }
+
+export function trackTrailMovement() {
+  let anchor;
+  let firstOffset;
+  let consecutive = 0;
+  let lastAt;
+  let lastSample;
+  const clearCandidate = () => { firstOffset = undefined; consecutive = 0; };
+  return {
+    reset() {
+      anchor = lastAt = lastSample = undefined;
+      clearCandidate();
+    },
+    pause() { clearCandidate(); },
+    sample(point, hdop, now, sampleId) {
+      if (sampleId !== undefined && lastSample === sampleId && now - lastAt < 5000) return false;
+      if (lastAt !== undefined && now - lastAt >= 5000) clearCandidate();
+      lastSample = sampleId;
+      lastAt = now;
+      if (!anchor) {
+        anchor = point;
+        return true;
+      }
+
+      const north = (point[0] - anchor[0]) * 111195.08;
+      const longitude = ((point[1] - anchor[1] + 540) % 360) - 180;
+      const east = longitude * 111195.08 * Math.cos(anchor[0] * Math.PI / 180);
+      const radius = Number.isFinite(hdop) && hdop > 0 ? Math.max(6, hdop * 4) : 8;
+      const distance = Math.hypot(north, east);
+      if (distance < radius) {
+        clearCandidate();
+        return false;
+      }
+
+      // Require the fixes to stay in roughly the same direction from the last point.
+      if (firstOffset && north * firstOffset[0] + east * firstOffset[1] < .5 * distance) clearCandidate();
+      firstOffset ??= [north / distance, east / distance];
+      if (++consecutive < 3) return false;
+      anchor = point;
+      clearCandidate();
+      return true;
+    },
+  };
+}

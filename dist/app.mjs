@@ -1,4 +1,4 @@
-import { parseGpsLine, trackGpsQuality } from './gps.mjs';
+import { parseGpsLine, trackGpsQuality, trackTrailMovement } from './gps.mjs';
 import { fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validFence } from './geofence.mjs';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
@@ -63,6 +63,8 @@ const demonstration = [
 const serialSupported = 'serial' in navigator;
 const lines = [];
 const trail = [];
+const movement = trackTrailMovement();
+let latestPoint;
 let marker;
 let polyline;
 let lastFixAt = null;
@@ -193,7 +195,7 @@ function applyFenceBook(next) {
   fence = next.presets[next.active]?.points;
   renderFence();
   resetFenceMonitor();
-  if (freshFenceFix() && !trackerWeb) evaluateFence(trail.at(-1));
+  if (freshFenceFix() && !trackerWeb) evaluateFence(latestPoint);
 }
 
 async function saveFenceBook(next) {
@@ -337,7 +339,7 @@ function finishFenceEdit() {
   renderFence();
   resetFenceMonitor();
   const fresh = !fixLost && lastFixAt !== null && Date.now() - lastFixAt <= 10000;
-  if (!trackerWeb && (demoTimer || (active && fresh)) && trail.length && fenceTrust) evaluateFence(trail.at(-1));
+  if (!trackerWeb && (demoTimer || (active && fresh)) && latestPoint && fenceTrust) evaluateFence(latestPoint);
 }
 
 function startFence(index) {
@@ -373,7 +375,7 @@ function freshFenceFix() {
   return Boolean((demoTimer || active || wifiOnline) && fenceTrust && !fixLost && lastFixAt !== null && Date.now() - lastFixAt <= 10000);
 }
 ui['add-fence-fix'].addEventListener('click', () => {
-  if (freshFenceFix()) addFenceCorner(trail.at(-1));
+  if (freshFenceFix()) addFenceCorner(latestPoint);
 });
 ui['undo-corner'].addEventListener('click', () => {
   draftFence.pop();
@@ -442,6 +444,8 @@ function clearTrack() {
   polyline?.remove();
   marker = polyline = undefined;
   trail.length = lines.length = 0;
+  latestPoint = undefined;
+  movement.reset();
   lastFixAt = null;
   fixLost = false;
   qualityMessage = '';
@@ -476,7 +480,7 @@ function updateFixStatus() {
   }
 }
 
-function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, outsideConfirmed } = {}) {
+function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, outsideConfirmed, sampleId } = {}) {
   if (reading.satellites !== null) ui.satellites.textContent = reading.satellites;
   ui.hdop.textContent = reading.hdop > 0 ? reading.hdop.toFixed(1) : '—';
   fenceTrust = reading.hasFix && trusted;
@@ -485,25 +489,25 @@ function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, o
   if (reading.hasFix) {
     const { latitude, longitude } = reading;
     const point = [latitude, longitude];
-    const lastPoint = trail.at(-1);
-    if (!lastPoint || lastPoint[0] !== latitude || lastPoint[1] !== longitude) {
+    latestPoint = point;
+    if (map && !marker) {
+      polyline = leaflet.polyline([], { color: '#2074cf', weight: 4 }).addTo(map);
+      marker = leaflet.circleMarker(point, { radius: 9, color: '#fff', weight: 3, fillOpacity: 1 }).addTo(map);
+      map.setView(point, 16);
+      ui.center.disabled = false;
+    }
+    if (demoTimer || movement.sample(point, reading.hdop, performance.now(), sampleId)) {
       trail.push(point);
       if (trail.length > 300) trail.shift();
-      if (map && !marker) {
-        polyline = leaflet.polyline(trail, { color: '#2074cf', weight: 4 }).addTo(map);
-        marker = leaflet.circleMarker(point, { radius: 9, color: '#fff', weight: 3, fillOpacity: 1 }).addTo(map);
-        map.setView(point, 16);
-        ui.center.disabled = false;
-      }
       polyline?.setLatLngs(trail);
-      marker?.setLatLng(point);
     }
+    marker?.setLatLng(point);
     lastFixAt = Date.now();
     ui.latitude.textContent = latitude.toFixed(6);
     ui.longitude.textContent = longitude.toFixed(6);
     ui.updated.textContent = new Date(lastFixAt).toLocaleTimeString();
     if (fenceTrust) evaluateFence(point, outsideConfirmed);
-  }
+  } else movement.pause();
   updateFixStatus();
 }
 
@@ -643,7 +647,7 @@ async function pollTracker() {
   try {
     const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(3500) });
     if (!response.ok) throw new Error(`Tracker status ${response.status}`);
-    const { gga, utc, chipC, version, trusted, latitude, longitude, hdop, fenceRevision, fenceOutside } = await response.json();
+    const { gga, utc, chipC, version, trusted, latitude, longitude, hdop, fenceRevision, fenceOutside, sample } = await response.json();
     const raw = parseGpsLine(gga);
     wifiOnline = true;
     showConnection('Wi-Fi connected', directWifi ? 'Connected to the tracker’s own Wi-Fi.' : 'Receiving updates directly from the tracker.');
@@ -655,10 +659,11 @@ async function pollTracker() {
     qualityMessage = raw?.hasFix && !accepted ? 'Waiting for a reliable GPS fix' : '';
     if (!raw) ui.satellites.textContent = '—';
     showPosition({ hasFix: accepted, latitude, longitude, satellites: raw?.satellites ?? null, hdop }, {
-      receiverFix: raw?.hasFix ?? false, outsideConfirmed: fenceOutside,
+      receiverFix: raw?.hasFix ?? false, outsideConfirmed: fenceOutside, sampleId: sample,
     });
   } catch {
     wifiOnline = false;
+    movement.pause();
     showConnection('Disconnected', 'Tracker unreachable. Reconnecting…');
     for (const key of ['satellites', 'hdop', 'gps-quality', 'tracker-time', 'chip-temperature']) ui[key].textContent = '—';
     updateFixStatus();
