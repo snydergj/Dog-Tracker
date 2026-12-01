@@ -16,6 +16,7 @@ class FenceMonitor {
 
  private:
   uint32_t sampleId_ = 0;
+  double marginFeet_ = 0;
   uint32_t outsideAt_ = 0;
   unsigned outsideCount_ = 0;
   FenceLight light_ = FenceLight::Neutral;

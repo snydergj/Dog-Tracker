@@ -75,6 +75,8 @@ For a circle, choose **Shape → Circle**, tap the map or use the current GPS fi
 
 The Heltec dashboard shows the satellites used, GPS quality, and horizontal dilution of precision (HDOP). HDOP is a satellite-geometry score. Walls, trees and reflected signals can still cause positional error even when the score is low. The USB desktop app keeps its presets in that browser. To move an older desktop fence onto the Heltec, use **Transfer fences → Show copyable code** on the USB dashboard and **Import pasted code** on the Heltec dashboard.
 
+Since **v1.0.10**, the tracker uses the GNSS receiver's GST message to show estimated horizontal RMS error in feet. The outer edge of the shaded area is the fence alert margin, set to twice the estimated RMS error with a 5 ft minimum. When the receiver has no estimate for the current fix, the app shows no shaded area and uses a 20 ft fallback margin. Proximity alerts use the distance from the margin to the fence line. An outside alert still requires three reliable fixes over at least three seconds with the margin fully beyond the boundary. The shaded area conveys uncertainty rather than a calibrated probability, and reflected signals can still bias the position.
+
 - [Heltec Wireless Tracker V2 docs](https://wiki.heltec.org/docs/devices/open-source-hardware/esp32-series/lora-32/wireless-tracker-v2/)
 - [Heltec GNSS reception troubleshooting](https://heltec.org/project/wireless-tracker-v2/#faq)
 - [Heltec V2 factory test source](https://github.com/HelTecAutomation/Heltec_ESP32/blob/master/examples/Factory_Test/Wireless_Tracker_V2_FactoryTest/Wireless_Tracker_V2_FactoryTest.ino)

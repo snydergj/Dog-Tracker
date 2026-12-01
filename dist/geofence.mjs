@@ -92,17 +92,29 @@ export function fenceDistanceFeet(point, points) {
   return nearest;
 }
 
+export function fenceMarginFeet(horizontalErrorM) {
+  return Number.isFinite(horizontalErrorM) && horizontalErrorM > 0 ? Math.max(5, 2 * horizontalErrorM / .3048) : 20;
+}
+
 export function trackFenceCrossings() {
   let outsideAt = null;
   let lastReading = null;
+  let lastSample;
+  let count = 0;
   return {
-    reset() { outsideAt = lastReading = null; },
-    sample(inside, now) {
-      if (inside || lastReading === null || now - lastReading > 5000) outsideAt = null;
+    reset() { outsideAt = lastReading = null; lastSample = undefined; count = 0; },
+    sample(inside, now, sampleId) {
+      if (inside || lastReading === null || now - lastReading > 5000) {
+        outsideAt = null;
+        lastSample = undefined;
+        count = 0;
+      }
       lastReading = now;
       if (inside) return 'inside';
       outsideAt ??= now;
-      return now - outsideAt >= 3000 ? 'outside' : 'checking';
+      if (sampleId === undefined || lastSample !== sampleId) count++;
+      lastSample = sampleId;
+      return count >= 3 && now - outsideAt >= 3000 ? 'outside' : 'checking';
     },
   };
 }

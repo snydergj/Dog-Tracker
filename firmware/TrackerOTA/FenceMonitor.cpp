@@ -38,6 +38,7 @@ double polygonBoundaryFeet(Coordinates point, const Coordinates *points, unsigne
 
 void FenceMonitor::reset() {
   sampleId_ = outsideAt_ = outsideCount_ = 0;
+  marginFeet_ = 0;
   light_ = FenceLight::Neutral;
 }
 
@@ -46,19 +47,21 @@ FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
     reset();
     return light_;
   }
-  if (sampleId_ == gps.sampleId()) return light_;
+  if (gps.estimatingAccuracy(now)) return light_;
+  const double margin = gps.fenceMarginFeet(now);
+  const bool newSample = sampleId_ != gps.sampleId();
+  if (!newSample && margin == marginFeet_) return light_;
   sampleId_ = gps.sampleId();
+  marginFeet_ = margin;
   const Coordinates point = gps.position();
   const double boundary = radiusFeet > 0 ? circleBoundaryFeet(point, points[0], radiusFeet) : polygonBoundaryFeet(point, points, count);
-  const double distance = fabs(boundary);
-  const bool inside = boundary <= 0;
-  const bool allowed = distance < .01 || (keepOut ? !inside : inside);
-  if (allowed) {
+  const double clearance = keepOut ? boundary : -boundary;
+  if (clearance >= -margin) {
     outsideCount_ = 0;
-    light_ = distance <= 20 ? FenceLight::Near : FenceLight::Inside;
+    light_ = clearance - margin <= 20 ? FenceLight::Near : FenceLight::Inside;
   } else {
     if (!outsideCount_) outsideAt_ = now;
-    if (outsideCount_ < 3) ++outsideCount_;
+    if ((newSample || !outsideCount_) && outsideCount_ < 3) ++outsideCount_;
     light_ = outsideCount_ >= 3 && now - outsideAt_ >= 3000 ? FenceLight::Outside : FenceLight::Near;
   }
   return light_;

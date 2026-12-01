@@ -15,6 +15,11 @@ function degrees(value, hemisphere, axis) {
   return 'SW'.includes(hemisphere) ? -decimal : decimal;
 }
 
+function fixEpoch(value) {
+  const parts = value?.match(/^(\d{6})(?:\.(\d+))?$/);
+  return parts ? parts[1] + (parts[2] ?? '').padEnd(3, '0').slice(0, 3) : null;
+}
+
 export function parseGpsLine(line) {
   const factory = line.match(/(?:^|[^a-z])LAT\s*:\s*([+-]?\d+(?:\.\d+)?),\s*LON\s*:\s*([+-]?\d+(?:\.\d+)?)(?:\s|$)/i);
   if (factory) {
@@ -23,7 +28,7 @@ export function parseGpsLine(line) {
     return position(latitude, longitude);
   }
 
-  const sentence = line.match(/^\$([A-Z]{2}(GGA|RMC),[^*]+)\*([0-9a-f]{2})$/i);
+  const sentence = line.match(/^\$([A-Z]{2}(GGA|RMC|GST),[^*]+)\*([0-9a-f]{2})$/i);
   if (!sentence) return null;
   const [, payload, type, checksum] = sentence;
   let calculated = 0;
@@ -31,11 +36,17 @@ export function parseGpsLine(line) {
   if (calculated !== Number.parseInt(checksum, 16)) return null;
 
   const fields = payload.split(',');
+  if (type.toUpperCase() === 'GST') {
+    const errors = fields.slice(6, 8);
+    if (errors.length !== 2 || !errors.every(error => /^\d+(?:\.\d+)?$/.test(error) && Number(error) <= 10000)) return null;
+    const meters = Math.hypot(...errors.map(Number));
+    return { type: 'GST', epoch: fixEpoch(fields[1]), horizontalErrorM: meters || null };
+  }
   if (type.toUpperCase() === 'GGA') {
     const satellites = /^\d+$/.test(fields[7]) ? Number(fields[7]) : null;
     const hdop = Number(fields[8]) > 0 ? Number(fields[8]) : null;
     const reading = /^[1-9]\d*$/.test(fields[6]) && position(degrees(fields[2], fields[3], 'latitude'), degrees(fields[4], fields[5], 'longitude'), satellites);
-    return { ...(reading || { hasFix: false, satellites }), hdop, type: 'GGA' };
+    return { ...(reading || { hasFix: false, satellites }), hdop, type: 'GGA', epoch: fixEpoch(fields[1]) };
   }
   if (fields[2] !== 'A') return { hasFix: false, satellites: null };
   return position(degrees(fields[3], fields[4], 'latitude'), degrees(fields[5], fields[6], 'longitude'));

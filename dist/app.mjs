@@ -1,5 +1,5 @@
 import { parseGpsLine, trackGpsQuality, trackTrailMovement } from './gps.mjs';
-import { circleBoundaryFeet, fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validCircle, validFence } from './geofence.mjs';
+import { circleBoundaryFeet, fenceDistanceFeet, fenceMarginFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validCircle, validFence } from './geofence.mjs';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const leaflet = window.L;
@@ -8,7 +8,10 @@ const directWifi = document.documentElement.hasAttribute('data-direct-wifi');
 const overview = [39, -96];
 const map = leaflet?.map(ui.map, { maxZoom: 22 }).setView(overview, 4);
 const mapNotice = ui['map-notice'];
+let uncertaintyRings;
 if (map) {
+  map.createPane('gps-uncertainty').style.zIndex = '350';
+  uncertaintyRings = leaflet.layerGroup();
   const basemaps = {
     street: leaflet.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 22,
@@ -65,6 +68,7 @@ const lines = [];
 const trail = [];
 const movement = trackTrailMovement();
 let latestPoint;
+let latestErrorM;
 let marker;
 let polyline;
 let lastFixAt = null;
@@ -80,6 +84,9 @@ const fenceCrossings = trackFenceCrossings();
 const fenceAlerts = trackFenceAlerts();
 const usbGps = trackGpsQuality();
 let lastGgaAt = 0;
+let usbError;
+let pendingUsbFix;
+let usbFixTimer;
 const presetStorageKey = 'dog-tracker:fence-presets';
 const emptyPresets = { revision: 0, active: -1, presets: [] };
 const legacyFence = readFence();
@@ -275,7 +282,7 @@ function resetFenceMonitor() {
   else fenceStatus('Draw a boundary on the map for on-screen alerts.');
 }
 
-function evaluateFence(point, outsideConfirmed) {
+function evaluateFence(point, outsideConfirmed, sampleId) {
   if (!fence || draftFence) return;
   const circle = fence.shape === 'circle';
   const boundary = circle ? circleBoundaryFeet(point, fence.center, fence.radiusFeet) : null;
@@ -285,19 +292,28 @@ function evaluateFence(point, outsideConfirmed) {
   const allowed = distance < .01 || (keepOut ? !inside : inside);
   const feet = `${distance.toFixed(distance < 20 ? 1 : 0)} ft`;
   const prefix = demoTimer ? 'Demo · ' : '';
+  const margin = demoTimer ? 0 : fenceMarginFeet(latestErrorM);
+  const position = allowed ? (keepOut ? `${feet} clear of keep-out area` : `${feet} inside the fence`) :
+    (keepOut ? `${feet} inside keep-out area` : `${feet} outside the fence`);
+  if (margin && distance <= margin) {
+    fenceCrossings.reset();
+    const reason = latestErrorM > 0 ? 'GPS uncertainty overlaps the boundary' : 'GPS estimate unavailable · within the 20 ft margin';
+    fenceStatus(`${position} · ${reason}`, 'checking');
+    return;
+  }
   if (allowed) {
     if (!demoTimer) fenceCrossings.sample(true, performance.now());
-    const limit = [5, 10, 20].find(threshold => distance <= threshold);
+    const clearance = distance - margin;
+    const limit = [5, 10, 20].find(threshold => clearance <= threshold);
     const state = { 5: 'edge', 10: 'very-near', 20: 'near' }[limit] ?? 'inside';
-    const message = keepOut ? (limit ? `Within ${limit} ft of keep-out area · ${feet} clear` : `${feet} clear of keep-out area`) :
-      (limit ? `Within ${limit} ft of fence · ${feet} inside` : `${feet} inside the fence`);
+    const message = limit ? `${position} · within ${limit} ft ${demoTimer ? 'of the boundary' : 'after GPS margin'}` : position;
     fenceStatus(prefix + message, state);
-    notifyFence(true, distance);
+    notifyFence(true, clearance);
     return;
   }
   const state = demoTimer ? 'outside' : typeof outsideConfirmed === 'boolean' ? (outsideConfirmed ? 'outside' : 'checking') :
-    fenceCrossings.sample(false, performance.now());
-  fenceStatus(`${prefix}${feet} ${keepOut ? 'inside keep-out area' : 'outside the fence'}${state === 'checking' ? ' · checking' : ''}`, state);
+    fenceCrossings.sample(false, performance.now(), sampleId);
+  fenceStatus(`${prefix}${position}${state === 'checking' ? ' · checking' : ''}`, state);
   notifyFence(false, distance, state === 'outside', keepOut);
 }
 
@@ -481,6 +497,8 @@ function clearTrack() {
   marker = polyline = undefined;
   trail.length = lines.length = 0;
   latestPoint = undefined;
+  latestErrorM = undefined;
+  uncertaintyRings?.clearLayers();
   movement.reset();
   lastFixAt = null;
   fixLost = false;
@@ -488,8 +506,11 @@ function clearTrack() {
   fenceTrust = false;
   usbGps.reset();
   lastGgaAt = 0;
+  usbError = undefined;
+  pendingUsbFix = undefined;
+  clearTimeout(usbFixTimer);
   resetFenceMonitor();
-  for (const key of ['latitude', 'longitude', 'satellites', 'updated', 'gps-quality', 'hdop']) ui[key].textContent = '—';
+  for (const key of ['latitude', 'longitude', 'satellites', 'updated', 'gps-quality', 'hdop', 'gps-error', 'gps-margin']) ui[key].textContent = '—';
   ui.fix.textContent = 'Waiting for a position.';
   ui.log.textContent = 'No data received.';
   ui.center.disabled = true;
@@ -502,6 +523,10 @@ function updateFixStatus() {
   const old = !demoTimer && (fixLost || stale);
   const live = active || wifiOnline;
   if ((!live || stale) && !demoTimer && fenceTrust) ui['gps-quality'].textContent = 'Stale';
+  if (stale || (!live && !demoTimer)) {
+    uncertaintyRings?.clearLayers();
+    ui['gps-error'].textContent = ui['gps-margin'].textContent = '—';
+  }
   ui['add-fence-fix'].disabled = !freshFenceFix();
   if (!demoTimer && (!live || old || !fenceTrust || lastFixAt === null)) resetFenceMonitor();
   marker?.setStyle({ fillColor: old || (!live && !demoTimer) ? '#a06a1b' : '#2074cf' });
@@ -516,12 +541,35 @@ function updateFixStatus() {
   }
 }
 
-function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, outsideConfirmed, sampleId } = {}) {
+function showUncertainty(point, radiusFeet) {
+  if (!uncertaintyRings) return;
+  const layers = uncertaintyRings.getLayers();
+  if (layers.length) {
+    for (const layer of layers) layer.setLatLng(point).setRadius(radiusFeet * .3048 * layer.options.ringScale);
+    return;
+  }
+  uncertaintyRings.addTo(map);
+  for (const ringScale of [1, .7, .4]) {
+    const outer = ringScale === 1;
+    leaflet.circle(point, {
+      pane: 'gps-uncertainty', radius: radiusFeet * .3048 * ringScale, ringScale, interactive: false,
+      stroke: outer, color: '#419bf1', weight: 1.5, dashArray: '3 4', fillColor: '#4aabff', fillOpacity: outer ? .16 : .14,
+    }).addTo(uncertaintyRings);
+  }
+}
+
+function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, outsideConfirmed, sampleId,
+  horizontalErrorM, accuracyPending = false } = {}) {
   if (reading.satellites !== null) ui.satellites.textContent = reading.satellites;
   ui.hdop.textContent = reading.hdop > 0 ? reading.hdop.toFixed(1) : '—';
   fenceTrust = reading.hasFix && trusted;
   ui['gps-quality'].textContent = demoTimer ? 'Simulated' : fenceTrust ? 'Reliable' : reading.hasFix ? 'Unavailable' : receiverFix ? 'Unreliable' : 'No fix';
   fixLost = !reading.hasFix;
+  latestErrorM = fenceTrust && Number.isFinite(horizontalErrorM) && horizontalErrorM > 0 ? horizontalErrorM : undefined;
+  ui['gps-error'].textContent = latestErrorM ? `${(latestErrorM / .3048).toFixed(1)} ft RMS` : '—';
+  const margin = fenceMarginFeet(latestErrorM);
+  ui['gps-margin'].textContent = !fenceTrust || demoTimer || accuracyPending ? '—' : `${Math.ceil(margin)} ft${latestErrorM ? '' : ' fallback'}`;
+  if (!latestErrorM) uncertaintyRings?.clearLayers();
   if (reading.hasFix) {
     const { latitude, longitude } = reading;
     const point = [latitude, longitude];
@@ -538,13 +586,22 @@ function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, o
       polyline?.setLatLngs(trail);
     }
     marker?.setLatLng(point);
+    if (latestErrorM) showUncertainty(point, margin);
     lastFixAt = Date.now();
     ui.latitude.textContent = latitude.toFixed(6);
     ui.longitude.textContent = longitude.toFixed(6);
     ui.updated.textContent = new Date(lastFixAt).toLocaleTimeString();
-    if (fenceTrust) evaluateFence(point, outsideConfirmed);
+    if (fenceTrust && !accuracyPending) evaluateFence(point, outsideConfirmed, sampleId);
   } else movement.pause();
   updateFixStatus();
+}
+
+function publishUsbFix(horizontalErrorM) {
+  if (!pendingUsbFix) return;
+  clearTimeout(usbFixTimer);
+  const fix = pendingUsbFix;
+  pendingUsbFix = undefined;
+  showPosition(fix, { horizontalErrorM, sampleId: fix.epoch ?? undefined });
 }
 
 function clearWifiSetup() {
@@ -580,11 +637,25 @@ function handleLine(line) {
   ui.log.textContent = lines.join('\n');
   ui.log.scrollTop = ui.log.scrollHeight;
   const reading = parseGpsLine(text);
-  if (reading?.type === 'GGA') {
+  if (reading?.type === 'GST') {
+    usbError = { ...reading, receivedAt: performance.now() };
+    if (reading.epoch && pendingUsbFix?.epoch === reading.epoch) publishUsbFix(reading.horizontalErrorM);
+  } else if (reading?.type === 'GGA') {
     lastGgaAt = Date.now();
     const trusted = usbGps.sample(reading, performance.now());
+    if (trusted) publishUsbFix();
+    else {
+      clearTimeout(usbFixTimer);
+      pendingUsbFix = undefined;
+    }
     qualityMessage = reading.hasFix && !trusted ? 'Waiting for a reliable GPS fix' : '';
-    showPosition({ ...reading, hasFix: reading.hasFix && trusted }, { receiverFix: reading.hasFix });
+    if (!trusted) showPosition({ ...reading, hasFix: false }, { receiverFix: reading.hasFix });
+    else {
+      pendingUsbFix = reading;
+      if (reading.epoch && usbError?.epoch === reading.epoch && performance.now() - usbError.receivedAt < 5000) {
+        publishUsbFix(usbError.horizontalErrorM);
+      } else usbFixTimer = setTimeout(publishUsbFix, 300);
+    }
   } else if (reading && Date.now() - lastGgaAt > 5000) {
     qualityMessage = '';
     showPosition(reading, { trusted: false });
@@ -666,6 +737,8 @@ ui.connect.addEventListener('click', async () => {
       else message = `Could not open the port. Close other serial tools and try again. (${error.message})`;
     }
   } finally {
+    clearTimeout(usbFixTimer);
+    pendingUsbFix = undefined;
     reader?.releaseLock();
     if (opened) await port.close().catch(() => {});
     active = undefined;
@@ -684,7 +757,7 @@ async function pollTracker() {
     const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(3500) });
     if (!response.ok) throw new Error(`Tracker status ${response.status}`);
     const { gga, utc, chipC, version, trusted, latitude, longitude, hdop, fenceRevision, fenceOutside, sample,
-      directClients, uptimeSeconds } = await response.json();
+      directClients, uptimeSeconds, horizontalErrorM, accuracyPending } = await response.json();
     const raw = parseGpsLine(gga);
     wifiOnline = true;
     showConnection('Wi-Fi connected', directWifi ? 'Connected to the tracker’s own Wi-Fi.' : 'Receiving updates directly from the tracker.');
@@ -702,7 +775,7 @@ async function pollTracker() {
     qualityMessage = raw?.hasFix && !accepted ? 'Waiting for a reliable GPS fix' : '';
     if (!raw) ui.satellites.textContent = '—';
     showPosition({ hasFix: accepted, latitude, longitude, satellites: raw?.satellites ?? null, hdop }, {
-      receiverFix: raw?.hasFix ?? false, outsideConfirmed: fenceOutside, sampleId: sample,
+      receiverFix: raw?.hasFix ?? false, outsideConfirmed: fenceOutside, sampleId: sample, horizontalErrorM, accuracyPending,
     });
   } catch {
     wifiOnline = false;

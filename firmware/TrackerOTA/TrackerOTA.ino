@@ -239,7 +239,8 @@ void sendDashboardStatus() {
   cJSON *status = cJSON_CreateObject();
   const Coordinates position = gpsStatus.position();
   const bool trusted = gpsStatus.trusted(now);
-  char body[512];
+  const bool accuracyPending = gpsStatus.estimatingAccuracy(now);
+  char body[640];
   const bool ready = status && cJSON_AddStringToObject(status, "gga", gpsStatus.latestGga(now)) &&
       cJSON_AddBoolToObject(status, "trusted", trusted) &&
       cJSON_AddNumberToObject(status, "hdop", gpsStatus.hdop(now)) &&
@@ -247,7 +248,9 @@ void sendDashboardStatus() {
       cJSON_AddNumberToObject(status, "latitude", position.latitude) &&
       cJSON_AddNumberToObject(status, "longitude", position.longitude) &&
       cJSON_AddNumberToObject(status, "fenceRevision", fenceRevision) &&
-      cJSON_AddBoolToObject(status, "fenceOutside", fenceLight == FenceLight::Outside) &&
+      cJSON_AddBoolToObject(status, "fenceOutside", !accuracyPending && fenceLight == FenceLight::Outside) &&
+      cJSON_AddNumberToObject(status, "horizontalErrorM", gpsStatus.horizontalErrorMeters(now)) &&
+      cJSON_AddBoolToObject(status, "accuracyPending", accuracyPending) &&
       cJSON_AddNumberToObject(status, "utc", secondsUtc(now)) &&
       cJSON_AddNumberToObject(status, "chipC", temperatureRead()) &&
       cJSON_AddNumberToObject(status, "uptimeSeconds", now / 1000) &&
@@ -464,6 +467,12 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
+  // UC6580: enable GST at the navigation rate without saving receiver settings.
+  static unsigned gstRequests = 0;
+  if (gstRequests < 2 && now >= (gstRequests == 0 ? 2000u : 6000u)) {
+    Serial1.println("$CFGMSG,0,7,1");
+    ++gstRequests;
+  }
   uint8_t output[256];
   size_t count = 0;
   while (count < sizeof(output) && Serial1.available()) {

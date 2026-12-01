@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { circleBoundaryFeet, fenceDistanceFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validCircle } from '../dist/geofence.mjs';
+import { circleBoundaryFeet, fenceDistanceFeet, fenceMarginFeet, insideFence, trackFenceAlerts, trackFenceCrossings, validCircle } from '../dist/geofence.mjs';
+import { parseGpsLine } from '../dist/gps.mjs';
 
 const degreePerFoot = 0.3048 * 180 / (6371008.8 * Math.PI);
 const point = (north, east) => [north * degreePerFoot, east * degreePerFoot];
@@ -35,6 +36,16 @@ assert.equal(alerts.sample(true, 25, false), 0);
 assert.equal(alerts.sample(true, 5, false), 3);
 
 const crossings = trackFenceCrossings();
-assert.equal(crossings.sample(false, 1000), 'checking');
-assert.equal(crossings.sample(false, 4000), 'outside');
+assert.equal(crossings.sample(false, 1000, 1), 'checking');
+assert.equal(crossings.sample(false, 2500, 2), 'checking');
+assert.equal(crossings.sample(false, 4000, 2), 'checking');
+assert.equal(crossings.sample(false, 4100, 3), 'outside');
 assert.equal(crossings.sample(false, 10000), 'checking');
+
+assert.equal(fenceMarginFeet(undefined), 20);
+assert.equal(fenceMarginFeet(.1), 5);
+assert.ok(Math.abs(fenceMarginFeet(5) - 32.8084) < .001);
+assert.deepEqual(parseGpsLine('$GPGST,060845.00,0.6,,,,0.07,0.09,0.09*47'), {
+  type: 'GST', epoch: '060845000', horizontalErrorM: Math.hypot(.07, .09),
+});
+assert.equal(parseGpsLine('$GPGST,060845.00,0.6,,,,0.07,0.09,0.09*46'), null);

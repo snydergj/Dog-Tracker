@@ -35,6 +35,20 @@ int parseTime(const char *value) {
   return hour < 24 && minute < 60 && second < 60 ? hour * 3600 + minute * 60 + second : -1;
 }
 
+int fixEpoch(const char *value) {
+  const int seconds = parseTime(value);
+  if (seconds < 0 || !value[6]) return seconds < 0 ? -1 : seconds * 1000;
+  int millis = 0;
+  int scale = 100;
+  if (!value[7]) return -1;
+  for (const char *digitText = value + 7; *digitText; ++digitText) {
+    if (!digit(*digitText)) return -1;
+    millis += (*digitText - '0') * scale;
+    scale /= 10;
+  }
+  return seconds * 1000 + millis;
+}
+
 double positiveNumber(const char *field) {
   char *end;
   const double value = strtod(field, &end);
@@ -77,7 +91,9 @@ void GpsStatus::consume(char character, uint32_t now) {
 }
 
 void GpsStatus::parse(uint32_t now) {
-  if (length_ < 10 || strncmp(sentence_ + 3, "GGA,", 4) != 0) return;
+  if (length_ < 10) return;
+  const bool accuracy = strncmp(sentence_ + 3, "GST,", 4) == 0;
+  if (!accuracy && strncmp(sentence_ + 3, "GGA,", 4) != 0) return;
   char *checksum = strchr(sentence_ + 7, '*');
   if (!checksum || strlen(checksum) != 3) return;
   const int high = hexDigit(checksum[1]);
@@ -100,13 +116,25 @@ void GpsStatus::parse(uint32_t now) {
     fields[index] = comma + 1;
   }
   if (char *comma = strchr(fields[7], ',')) *comma = '\0';
+  if (accuracy) {
+    const double latError = positiveNumber(fields[5]);
+    const double lonError = positiveNumber(fields[6]);
+    errorEpoch_ = fixEpoch(fields[0]);
+    errorAt_ = now;
+    horizontalError_ = latError >= 0 && lonError >= 0 && latError <= 10000 && lonError <= 10000 &&
+        (latError > 0 || lonError > 0) ? hypot(latError, lonError) : -1;
+    return;
+  }
   const int quality = smallNumber(fields[5]);
   const int count = smallNumber(fields[6]);
   if (quality < 0 || count < 0) return;
   fix_ = quality > 0;
   satellites_ = count;
   hdop_ = positiveNumber(fields[7]);
+  const uint32_t interval = now - fixReceivedAt_;
+  if (sampleId_ && interval > 0) accuracyWaitMs_ = interval < 600 ? interval / 2 : 300;
   fixReceivedAt_ = now;
+  fixEpoch_ = fixEpoch(fields[0]);
   ++sampleId_;
   const Coordinates point{coordinate(fields[1], fields[2], true), coordinate(fields[3], fields[4], false)};
   if (fix_ && count >= 5 && hdop_ > 0 && hdop_ <= 2.5 && isfinite(point.latitude) && isfinite(point.longitude)) {
@@ -156,6 +184,19 @@ bool GpsStatus::hasFix(uint32_t now) const {
 
 double GpsStatus::hdop(uint32_t now) const {
   return current(now) ? hdop_ : -1;
+}
+
+double GpsStatus::horizontalErrorMeters(uint32_t now) const {
+  return trusted(now) && fixEpoch_ >= 0 && fixEpoch_ == errorEpoch_ && now - errorAt_ < 5000 ? horizontalError_ : -1;
+}
+
+double GpsStatus::fenceMarginFeet(uint32_t now) const {
+  const double estimate = horizontalErrorMeters(now);
+  return estimate > 0 ? fmax(5, 2 * estimate / 0.3048) : 20;
+}
+
+bool GpsStatus::estimatingAccuracy(uint32_t now) const {
+  return trusted(now) && now - fixReceivedAt_ < accuracyWaitMs_ && horizontalErrorMeters(now) < 0;
 }
 
 bool GpsStatus::trusted(uint32_t now) const {
