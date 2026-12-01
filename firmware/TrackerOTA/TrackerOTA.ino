@@ -315,9 +315,18 @@ bool startDirectWifi() {
     return false;
   }
   directOpen = dashboardOpen = true;
+  connecting = false;
   portal.begin();
   Serial.println("Direct Wi-Fi dashboard at http://192.168.4.1/.");
   return true;
+}
+
+void startHomeWifi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(settings.network, settings.password);
+  networkStarted = millis();
+  connecting = true;
 }
 
 void updateTask(void *) {
@@ -365,8 +374,11 @@ void serviceNetwork() {
     portal.stop();
     MDNS.end();
     dashboardOpen = false;
+    networkStarted = now;
+    connecting = true;
   } else if (connecting && now - networkStarted >= kJoinTimeout) {
-    startPortal();
+    Serial.println("Home Wi-Fi unavailable. Starting Direct Wi-Fi.");
+    if (!startDirectWifi()) startHomeWifi();
   }
 
   if (digitalRead(kUserButton) == HIGH) {
@@ -493,11 +505,7 @@ void setup() {
   if (forceSetup || !settings.network[0]) {
     startPortal();
   } else {
-    WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(settings.network, settings.password);
-    networkStarted = millis();
-    connecting = true;
+    startHomeWifi();
   }
 }
 

@@ -1,3 +1,3 @@
 #pragma once
 
-#define TRACKER_VERSION "1.0.11"
+#define TRACKER_VERSION "1.0.12"

@@ -28,7 +28,9 @@ The Heltec serves the dashboard directly and reports live GPS, UTC time, satelli
 
 Hold **USER** for about one second and release before three seconds. The tracker restarts into **DIRECT WI-FI** and shows its network name, password, satellites used and connected-device count. Join that network on your phone, choose to stay connected if the phone reports no internet, and open [http://192.168.4.1/](http://192.168.4.1/) in the regular browser.
 
-Since **v1.0.9**, the tracker saves its Direct Wi-Fi password and remembers Direct Wi-Fi mode across power cycles. Enter the displayed password once after updating. Hold **USER** for about one second again to return to your saved home Wi-Fi and check for firmware updates. Holding **USER** for three seconds opens Wi-Fi setup. When debugging a drop, check the client count and dashboard uptime. Uptime that restarts from zero indicates a device reboot. The USB serial log reports the reset reason and changes in Direct Wi-Fi client count.
+The tracker saves its Direct Wi-Fi password and remembers manually selected Direct Wi-Fi mode across power cycles. Since **v1.0.12**, it also starts Direct Wi-Fi automatically after 25 seconds if it cannot join or reconnect to saved home Wi-Fi. The onboard Direct Wi-Fi screen shows the network name and saved password. During this automatic fallback, the tracker stays in Direct Wi-Fi for the rest of the session so a connected phone can keep using the dashboard. The next boot tries home Wi-Fi again.
+
+Hold **USER** for about one second while in Direct Wi-Fi to retry your saved home Wi-Fi and check for firmware updates. Holding **USER** for three seconds opens Wi-Fi setup. When debugging a drop, check the client count and dashboard uptime. Uptime that restarts from zero indicates a device reboot. The USB serial log reports the reset reason and changes in Direct Wi-Fi client count.
 
 The direct connection defaults to the **Offline** map. It draws the GPS pin, trail and fence without internet. Street and satellite imagery need internet. Since v1.0.6, the tracker shares its saved presets across home Wi-Fi and the direct connection.
 
