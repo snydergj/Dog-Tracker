@@ -11,6 +11,7 @@ struct Dashboard {
   float chipCelsius;
   DisplayNetwork network;
   FenceLight fence;
+  int batteryMillivolts;
 };
 
 void startTrackerDisplay();

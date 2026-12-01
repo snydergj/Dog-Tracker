@@ -19,6 +19,10 @@ constexpr int kGnssPower = 3;
 constexpr int kGnssRx = 33;
 constexpr int kGnssTx = 34;
 constexpr int kUserButton = 0;
+constexpr int kBatterySense = 1;
+constexpr int kBatteryEnable = 2;
+constexpr uint32_t kBatterySampleIntervalMs = 5000;
+constexpr uint32_t kBatterySettleMs = 100;
 constexpr unsigned long kBaud = 115200;
 constexpr unsigned long kJoinTimeout = 25000;
 constexpr unsigned long kPortalTimeout = 300000;
@@ -38,6 +42,7 @@ WebServer portal(80);
 GpsStatus gpsStatus;
 FenceMonitor fenceMonitor;
 FenceLight fenceLight = FenceLight::Neutral;
+int batteryMillivolts = 0;
 String fenceDocument = "{\"revision\":0,\"active\":-1,\"presets\":[]}";
 uint32_t fenceRevision = 0;
 bool connecting = false;
@@ -253,6 +258,7 @@ void sendDashboardStatus() {
       cJSON_AddBoolToObject(status, "accuracyPending", accuracyPending) &&
       cJSON_AddNumberToObject(status, "utc", secondsUtc(now)) &&
       cJSON_AddNumberToObject(status, "chipC", temperatureRead()) &&
+      cJSON_AddNumberToObject(status, "batteryMv", batteryMillivolts) &&
       cJSON_AddNumberToObject(status, "uptimeSeconds", now / 1000) &&
       cJSON_AddNumberToObject(status, "directClients", directOpen ? WiFi.softAPgetStationNum() : -1) &&
       cJSON_AddStringToObject(status, "version", TRACKER_VERSION) &&
@@ -379,6 +385,32 @@ void serviceNetwork() {
   }
 }
 
+void serviceBattery(uint32_t now) {
+  static uint32_t switchedAt = now - kBatterySampleIntervalMs;
+  static bool enabled = false;
+  if (!enabled) {
+    if (now - switchedAt < kBatterySampleIntervalMs) return;
+    digitalWrite(kBatteryEnable, HIGH);
+    switchedAt = now;
+    enabled = true;
+    return;
+  }
+  if (now - switchedAt < kBatterySettleMs) return;
+
+  constexpr int samples = 8;
+  uint32_t total = 0;
+  for (int sample = 0; sample < samples; ++sample) total += analogReadMilliVolts(kBatterySense);
+  digitalWrite(kBatteryEnable, LOW);
+  switchedAt = now;
+  enabled = false;
+
+  // Heltec V2 divides VBAT by 4.9 before it reaches GPIO1.
+  const int measured = (total * 49 + samples * 5) / (samples * 10);
+  if (measured < 2800 || measured > 4350) batteryMillivolts = 0;
+  else if (!batteryMillivolts) batteryMillivolts = measured;
+  else batteryMillivolts = (batteryMillivolts * 3 + measured + 2) / 4;
+}
+
 void refreshDashboard(uint32_t now) {
   static uint32_t drawnAt = 0;
   if (now - drawnAt < 1000) return;
@@ -388,7 +420,8 @@ void refreshDashboard(uint32_t now) {
   if (portalOpen) network = DisplayNetwork::Setup;
   else if (connecting) network = DisplayNetwork::Joining;
   else if (WiFi.status() == WL_CONNECTED) network = DisplayNetwork::Connected;
-  const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.trusted(now), temperatureRead(), network, fenceLight};
+  const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.trusted(now),
+                         temperatureRead(), network, fenceLight, batteryMillivolts};
   if (directOpen) {
     static int lastClients = -1;
     const int clients = WiFi.softAPgetStationNum();
@@ -411,6 +444,9 @@ void setup() {
   Serial.printf("Reset reason: %d\n", static_cast<int>(esp_reset_reason()));
   pinMode(kGnssPower, OUTPUT);
   digitalWrite(kGnssPower, HIGH);
+  pinMode(kBatteryEnable, OUTPUT);
+  digitalWrite(kBatteryEnable, LOW);
+  analogSetPinAttenuation(kBatterySense, ADC_2_5db);
   Serial1.setRxBufferSize(2048);
   Serial1.begin(kBaud, SERIAL_8N1, kGnssRx, kGnssTx);
   startTrackerDisplay();
@@ -482,6 +518,7 @@ void loop() {
   }
   if (count) Serial.write(output, count);
   fenceLight = fenceMonitor.update(gpsStatus, now);
+  serviceBattery(now);
   serviceNetwork();
   refreshDashboard(now);
   delay(1);

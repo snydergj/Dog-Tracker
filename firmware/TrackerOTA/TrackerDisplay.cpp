@@ -41,10 +41,34 @@ void label(int x, int y, const char *text, uint16_t color, int size = 1) {
 
 void statusPill(const char *status, uint16_t color) {
   const int width = strlen(status) * 6 + 16;
-  const int x = kScreenWidth - width - 6;
+  const int x = 134 - width;
   frame.fillRoundRect(x, 4, width, 13, 5, kSurface);
   frame.fillCircle(x + 6, 10, 2, color);
   label(x + 11, 7, status, color);
+}
+
+void batteryIcon(int millivolts) {
+  constexpr int x = 137;
+  constexpr int y = 5;
+  const uint16_t color = !millivolts ? kMuted : millivolts >= 3730 ? kMint :
+      millivolts >= 3500 ? kAmber : kRed;
+  frame.drawRoundRect(x, y, 16, 11, 2, color);
+  frame.fillRect(x + 16, y + 3, 2, 5, color);
+  if (!millivolts) {
+    frame.drawFastHLine(x + 5, y + 5, 6, color);
+    return;
+  }
+  constexpr int barThresholds[] = {3500, 3730, 3880, 4050};
+  for (unsigned bar = 0; bar < sizeof(barThresholds) / sizeof(barThresholds[0]); ++bar) {
+    if (millivolts < barThresholds[bar]) break;
+    frame.fillRect(x + 2 + bar * 3, y + 2, 2, 7, color);
+  }
+}
+
+void dashboardIndicators(const Dashboard &dashboard) {
+  statusPill(dashboard.gpsFix ? "FIX" : dashboard.satellites >= 0 ? "SEARCH" : "NO GPS",
+             dashboard.gpsFix ? kMint : kAmber);
+  batteryIcon(dashboard.batteryMillivolts);
 }
 
 const char *networkLabel(DisplayNetwork status) {
@@ -92,8 +116,7 @@ void drawTrackerDisplay(const Dashboard &dashboard) {
   if (!frame.getBuffer()) return;
   frame.fillScreen(kBackground);
   label(7, 7, "DOG TRACKER", kText);
-  statusPill(dashboard.gpsFix ? "GPS FIX" : dashboard.satellites >= 0 ? "SEARCH" : "NO GPS",
-             dashboard.gpsFix ? kMint : kAmber);
+  dashboardIndicators(dashboard);
   frame.drawFastHLine(6, 19, 148, kSurface);
 
   char clock[8] = "--:--";
@@ -130,7 +153,7 @@ void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *pa
   if (!frame.getBuffer()) return;
   frame.fillScreen(kBackground);
   label(7, 7, "DIRECT WI-FI", kText);
-  statusPill(dashboard.gpsFix ? "GPS FIX" : "SEARCH", dashboard.gpsFix ? kMint : kAmber);
+  dashboardIndicators(dashboard);
   frame.drawFastHLine(6, 19, 148, kSurface);
   label(7, 23, name, kText);
   label(7, 33, "PASSWORD", kMuted);
