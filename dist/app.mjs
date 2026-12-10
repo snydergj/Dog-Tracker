@@ -4,6 +4,8 @@ import { circleBoundaryFeet, fenceDistanceFeet, fenceMarginFeet, insideFence, tr
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const leaflet = window.L;
 const trackerWeb = document.documentElement.hasAttribute('data-tracker-web');
+const loraBase = document.documentElement.hasAttribute('data-lora-base');
+const sharedFences = trackerWeb && !loraBase;
 const directWifi = document.documentElement.hasAttribute('data-direct-wifi');
 const overview = [39, -96];
 const map = leaflet?.map(ui.map, { maxZoom: 22 }).setView(overview, 4);
@@ -68,6 +70,7 @@ const lines = [];
 const trail = [];
 const movement = trackTrailMovement();
 let latestPoint;
+let latestSample;
 let latestErrorM;
 let marker;
 let polyline;
@@ -90,14 +93,14 @@ let usbFixTimer;
 const presetStorageKey = 'dog-tracker:fence-presets';
 const emptyPresets = { revision: 0, active: -1, presets: [] };
 const legacyFence = readFence();
-let fenceBook = trackerWeb ? emptyPresets : readFenceBook();
+let fenceBook = sharedFences ? emptyPresets : readFenceBook();
 let fence = fenceBook.presets[fenceBook.active];
 let draftFence;
 let draftIndex = -1;
 let draftRevision = 0;
 let fenceLayer;
 let savingFences = false;
-let loadedFences = !trackerWeb;
+let loadedFences = !sharedFences;
 const AudioOutput = window.AudioContext ?? window.webkitAudioContext;
 const speech = window.speechSynthesis;
 const supportsVibration = typeof navigator.vibrate === 'function';
@@ -203,7 +206,7 @@ function applyFenceBook(next) {
   fence = next.presets[next.active];
   renderFence();
   resetFenceMonitor();
-  if (freshFenceFix() && !trackerWeb) evaluateFence(latestPoint);
+  if (freshFenceFix() && !sharedFences) evaluateFence(latestPoint, undefined, latestSample);
 }
 
 async function saveFenceBook(next) {
@@ -220,7 +223,7 @@ async function saveFenceBook(next) {
       fenceSaveStatus('The boundary needs distinct corners with no crossing edges.');
       return false;
     }
-    if (trackerWeb) {
+    if (sharedFences) {
       const response = await fetch('/api/fences', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tracker-Fence': '1' },
         body: JSON.stringify(next), signal: AbortSignal.timeout(5000),
@@ -239,10 +242,10 @@ async function saveFenceBook(next) {
       localStorage.setItem(presetStorageKey, JSON.stringify(next));
     }
     applyFenceBook(next);
-    fenceSaveStatus(trackerWeb ? 'Saved on the tracker.' : 'Saved in this browser.');
+    fenceSaveStatus(sharedFences ? 'Saved on the tracker.' : 'Saved in this browser.');
     return true;
   } catch {
-    fenceSaveStatus(trackerWeb ? 'Could not save to the tracker. Check Wi-Fi and try again.' : 'This browser could not save the presets.');
+    fenceSaveStatus(sharedFences ? 'Could not save to the tracker. Check Wi-Fi and try again.' : 'This browser could not save the presets.');
     return false;
   } finally {
     savingFences = false;
@@ -574,6 +577,7 @@ function showPosition(reading, { trusted = true, receiverFix = reading.hasFix, o
     const { latitude, longitude } = reading;
     const point = [latitude, longitude];
     latestPoint = point;
+    latestSample = sampleId;
     if (map && !marker) {
       polyline = leaflet.polyline([], { color: '#2074cf', weight: 4 }).addTo(map);
       marker = leaflet.circleMarker(point, { radius: 9, color: '#fff', weight: 3, fillOpacity: 1 }).addTo(map);
@@ -757,31 +761,38 @@ async function pollTracker() {
     const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(3500) });
     if (!response.ok) throw new Error(`Tracker status ${response.status}`);
     const { gga, utc, chipC, version, trusted, latitude, longitude, hdop, fenceRevision, fenceOutside, sample,
-      directClients, uptimeSeconds, horizontalErrorM, accuracyPending } = await response.json();
-    const raw = parseGpsLine(gga);
+      directClients, uptimeSeconds, horizontalErrorM, accuracyPending, rssi, snr, batteryMv, receiverFix,
+      satellites } = await response.json();
+    const raw = typeof gga === 'string' ? parseGpsLine(gga) : null;
     wifiOnline = true;
-    showConnection('Wi-Fi connected', directWifi ? 'Connected to the tracker’s own Wi-Fi.' : 'Receiving updates directly from the tracker.');
+    showConnection(loraBase ? 'LoRa connected' : 'Wi-Fi connected', loraBase ? 'Receiving collar updates through the USB base station.' :
+      directWifi ? 'Connected to the tracker’s own Wi-Fi.' : 'Receiving updates directly from the tracker.');
     const details = ui['connection-details'];
-    details.hidden = !Number.isInteger(uptimeSeconds);
-    if (!details.hidden) {
+    details.hidden = !loraBase && !Number.isInteger(uptimeSeconds);
+    if (loraBase) {
+      const volts = batteryMv > 0 ? ` · Battery ${(batteryMv / 1000).toFixed(2)} V` : '';
+      details.textContent = `${rssi} dBm RSSI · ${snr} dB SNR${volts}`;
+    } else if (!details.hidden) {
       const uptime = `${Math.floor(uptimeSeconds / 60)}m ${uptimeSeconds % 60}s uptime`;
       details.textContent = directClients >= 0 ? `${directClients} connected ${directClients === 1 ? 'device' : 'devices'} · ${uptime}` : uptime;
     }
     ui['tracker-time'].textContent = utc >= 0 ? new Date(utc * 1000).toISOString().slice(11, 19) : '—';
     ui['chip-temperature'].textContent = Number.isFinite(chipC) ? `${chipC.toFixed(1)} °C` : '—';
-    ui['firmware-version'].textContent = `v${version}`;
-    await refreshFences(fenceRevision);
+    ui['firmware-version'].textContent = version ? `v${version}` : '—';
+    if (sharedFences) await refreshFences(fenceRevision);
     const accepted = trusted === true && Number.isFinite(latitude) && Number.isFinite(longitude);
-    qualityMessage = raw?.hasFix && !accepted ? 'Waiting for a reliable GPS fix' : '';
-    if (!raw) ui.satellites.textContent = '—';
-    showPosition({ hasFix: accepted, latitude, longitude, satellites: raw?.satellites ?? null, hdop }, {
-      receiverFix: raw?.hasFix ?? false, outsideConfirmed: fenceOutside, sampleId: sample, horizontalErrorM, accuracyPending,
+    const hasFix = receiverFix ?? raw?.hasFix ?? false;
+    qualityMessage = hasFix && !accepted ? 'Waiting for a reliable GPS fix' : '';
+    const count = loraBase ? (satellites >= 0 ? satellites : null) : raw?.satellites ?? null;
+    if (count === null) ui.satellites.textContent = '—';
+    showPosition({ hasFix: accepted, latitude, longitude, satellites: count, hdop }, {
+      receiverFix: hasFix, outsideConfirmed: fenceOutside, sampleId: sample, horizontalErrorM, accuracyPending,
     });
   } catch {
     wifiOnline = false;
     ui['connection-details'].hidden = true;
     movement.pause();
-    showConnection('Disconnected', 'Tracker unreachable. Reconnecting…');
+    showConnection('Disconnected', loraBase ? 'Waiting for fresh LoRa packets from the collar.' : 'Tracker unreachable. Reconnecting…');
     for (const key of ['satellites', 'hdop', 'gps-quality', 'tracker-time', 'chip-temperature']) ui[key].textContent = '—';
     updateFixStatus();
   } finally {
@@ -790,7 +801,7 @@ async function pollTracker() {
 }
 
 if (trackerWeb) {
-  showConnection('Connecting…', 'Waiting for the tracker to respond.');
+  showConnection('Connecting…', loraBase ? 'Waiting for a LoRa packet from the USB base station.' : 'Waiting for the tracker to respond.');
   pollTracker();
 } else if (!serialSupported) {
   ui.connect.disabled = true;

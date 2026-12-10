@@ -64,7 +64,7 @@ For a standalone field test, use a second compatible LoRa node as the receiver. 
 
 For a Raspberry Pi base station, record the exact LoRa HAT model, radio chip, band, and whether its interface is SPI or UART. The Pi radio code will depend on those details. A compatible receiver will supply positions to this map and the touchscreen can show the latest fix and its age.
 
-Use the [Raspberry Pi setup guide](pi/README.md) to set up the 7-inch touchscreen and launch the standalone dashboard over Wi-Fi.
+Use the [Raspberry Pi setup guide](pi/README.md) to set up the 7-inch touchscreen and launch the standalone dashboard over Wi-Fi or through the USB-connected Heltec LoRa base station. To build either Heltec sketch locally, install RadioLib 7.4.0 and add `firmware/libraries/DogTrackerRadio` to the Arduino libraries. Arduino CLI accepts it via `--library firmware/libraries/DogTrackerRadio`.
 
 ## Draw a geofence
 

@@ -21,6 +21,8 @@ jobs:
         run: node tests/geofence.mjs
       - name: Test GPS trail movement
         run: node tests/trail.mjs
+      - name: Test Pi LoRa input
+        run: python3 -B tests/lora.py
       - name: Test GPS display readings
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -I firmware/TrackerOTA \
@@ -38,6 +40,7 @@ jobs:
       - name: Install display libraries
         run: |
           arduino-cli lib install --no-deps 'Adafruit BusIO@1.17.4' 'Adafruit GFX Library@1.12.4' 'Adafruit ST7735 and ST7789 Library@1.11.0'
+          arduino-cli lib install 'RadioLib@7.4.0'
       - name: Read firmware version
         id: version
         run: |
@@ -52,10 +55,16 @@ jobs:
           node firmware/embed-dashboard.mjs
           arduino-cli compile \
             --fqbn esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PartitionScheme=default_8MB \
+            --library firmware/libraries/DogTrackerRadio \
             --output-dir "$RUNNER_TEMP/tracker" firmware/TrackerOTA
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PartitionScheme=default_8MB \
+            --library firmware/libraries/DogTrackerRadio \
+            --output-dir "$RUNNER_TEMP/base" firmware/TrackerBase
           mkdir firmware-artifacts
           cp "$RUNNER_TEMP/tracker/TrackerOTA.ino.bin" firmware-artifacts/heltec-wireless-tracker-v2-ota.bin
           cp "$RUNNER_TEMP/tracker/TrackerOTA.ino.merged.bin" firmware-artifacts/heltec-wireless-tracker-v2-usb.bin
+          cp "$RUNNER_TEMP/base/TrackerBase.ino.merged.bin" firmware-artifacts/heltec-wireless-tracker-v2-base-usb.bin
       - uses: actions/upload-artifact@v4
         with:
           name: heltec-wireless-tracker-v2
@@ -91,4 +100,4 @@ jobs:
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${tag_args[@]}" \
             --title "Dog Tracker $tag" --generate-notes --latest \
-            heltec-wireless-tracker-v2-ota.bin heltec-wireless-tracker-v2-usb.bin
+            heltec-wireless-tracker-v2-ota.bin heltec-wireless-tracker-v2-usb.bin heltec-wireless-tracker-v2-base-usb.bin

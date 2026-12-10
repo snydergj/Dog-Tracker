@@ -1,6 +1,20 @@
 # Dog Tracker on a Raspberry Pi 3 B+
 
-The Pi serves the same touch dashboard locally and gets GPS and presets from the Heltec over Wi-Fi. Use the home network when you have it, or join the Heltec’s Direct Wi‑Fi network for a field test. The dashboard needs a compatible radio link before it can receive the Heltec’s position over LoRa.
+The Pi serves the touch dashboard locally. It can read GPS from a USB-connected Heltec LoRa base station or connect directly to the collar over Wi-Fi.
+
+## LoRa bench setup with two Wireless Tracker V2 boards
+
+Use a pair of **915 MHz Heltec Wireless Tracker V2** boards. Connect each 915 MHz LoRa antenna with the board powered off, before running radio firmware. The collar gets the `TrackerOTA` firmware. The second board gets the separate `TrackerBase` firmware and plugs directly into the Pi with a USB data cable. Match the images to the boards before flashing.
+
+GitHub Actions builds both images in the `heltec-wireless-tracker-v2` workflow artifact. For an initial USB install, `heltec-wireless-tracker-v2-usb.bin` is the collar image and `heltec-wireless-tracker-v2-base-usb.bin` is the base image. Both are merged images for address `0x0`. Back up the existing flash before writing a merged image to a configured collar. If retaining existing settings, install the collar app image with a tool that can write and select the inactive OTA slot. The bench build uses three-second reports with no downlink.
+
+1. On the Pi, install `python3-serial` with `sudo apt install python3-serial`. Plug in one Heltec at a time and run `ls -l /dev/serial/by-id/` to find its path. The device may also appear as `/dev/ttyACM0`. If the Pi reports a permission error, run `sudo usermod -aG dialout "$USER"`, then log out and back in.
+2. From the cloned repository, run `python3 pi/pair.py /dev/ttyACM0` on the collar. Press **RST** after it acknowledges the save. The script creates the pairing key in `~/.dog-tracker-lora-key` on the Pi. Keep that file private. If you erase the collar’s entire flash, generate a fresh key by using a new key-file path and pairing both boards again.
+3. Repeat the same command and reset on the base using its actual serial device. Pairing both from the same Pi account uses the same key.
+4. Leave the base plugged in and run `python3 pi/dashboard.py --serial /dev/ttyACM0 --kiosk`, substituting the base’s path. Prefer its `/dev/serial/by-id/` path once you know it. The dashboard shows signal strength and battery voltage when packets arrive. After the collar acquires a reliable GPS fix outdoors, verify that the marker appears. If no fresh packets arrive for ten seconds, the dashboard marks the link disconnected and pauses geofence evaluation.
+5. Once the LoRa map works, connect the collar by USB and run `python3 pi/pair.py /dev/ttyACM0 --lora-only` with the collar’s port, then press **RST**. Hold **USER** for about a second to restore home Wi-Fi on the collar. Wi-Fi stays available until you explicitly select LoRa-only mode.
+
+In USB LoRa mode, the Pi dashboard starts on the Offline map and stores fence presets in its browser. It uses the collar’s GPS uncertainty for local fence alerts. Presets created on the collar’s Wi-Fi dashboard live on the collar. An internet connection on the Pi enables its Street and Satellite layers. A Google Maps key is not required for the bench test.
 
 ## 1. Prepare the Pi and display
 
@@ -47,4 +61,4 @@ See the [official Raspberry Pi kiosk guide](https://www.raspberrypi.com/tutorial
 
 The listing resembles the [Waveshare SX1262 915M LoRa HAT](https://www.waveshare.com/wiki/SX1262_915M_LoRa_HAT). Check the exact model and revision on the board or packaging first. Waveshare documents a private over-the-air protocol for that UART HAT. The same chip and 915 MHz band alone do not confirm compatibility with the Heltec’s built-in radio.
 
-If it is the Waveshare model, follow its documentation for antenna and jumper placement. Use `sudo raspi-config` to disable the serial login shell and enable the hardware serial port when you are ready for the UART bench test. Reboot, then check the GPIO serial device with `ls -l /dev/serial0`. Prefer that stable alias over guessing `/dev/ttyS0` or `/dev/ttyAMA0`. Start with a receive test using a known-compatible transmitter. The current tracker firmware sends its GPS over Wi-Fi and USB, so there is no LoRa GPS stream to receive yet. If the HAT uses the documented private protocol, a matching transmitter module or a raw-radio receiver will be needed before assuming the two radios can exchange positions.
+If it is the Waveshare model, follow its documentation for antenna and jumper placement. Use `sudo raspi-config` to disable the serial login shell and enable the hardware serial port when you are ready for the UART bench test. Reboot, then check the GPIO serial device with `ls -l /dev/serial0`. Prefer that stable alias over guessing `/dev/ttyS0` or `/dev/ttyAMA0`. The USB base station described above uses the same radio and firmware protocol as the collar and can be installed without the HAT.

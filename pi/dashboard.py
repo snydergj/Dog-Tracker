@@ -7,9 +7,12 @@ import json
 import re
 import shutil
 import subprocess
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from lora import LoraReceiver
 
 ASSETS = Path(__file__).resolve().parents[1] / "dist"
 FILES = {
@@ -37,8 +40,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if self.server.receiver is not None and path == "/api/status":
+            packet = self.server.receiver.status()
+            if packet is None:
+                self.reply(503, "application/json", b'{"error":"Waiting for LoRa telemetry"}')
+            else:
+                self.reply(200, "application/json", json.dumps(packet).encode())
+            return
         if path in {"/api/status", "/api/fences"}:
-            self.forward("GET", path)
+            if self.server.receiver is not None:
+                self.send_error(404)
+            else:
+                self.forward("GET", path)
             return
         if path not in FILES:
             self.send_error(404)
@@ -47,13 +60,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         contents = (ASSETS / filename).read_bytes()
         if path == "/":
             attributes = b"data-tracker-web"
+            if self.server.receiver is not None:
+                attributes += b" data-lora-base"
             if self.server.offline:
                 attributes += b" data-direct-wifi"
             contents = contents.replace(b'<html lang="en">', b'<html lang="en" ' + attributes + b">", 1)
         self.reply(200, media_type, contents)
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/fences":
+        if self.server.receiver is not None or urlsplit(self.path).path != "/api/fences":
             self.send_error(404)
             return
         if (self.headers.get("X-Tracker-Fence") != "1" or
@@ -92,20 +107,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
 
-def make_server(tracker, port, offline=False):
+def make_server(tracker, port, offline=False, receiver=None):
     def handler(*args):
         args[0].settimeout(4)
         return DashboardHandler(*args)
 
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.tracker = tracker
-    server.offline = offline or tracker == "192.168.4.1"
+    server.receiver = receiver
+    server.offline = offline or receiver is not None or tracker == "192.168.4.1"
     return server
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tracker", default="dogtracker.local", help="Heltec IPv4 address or local hostname")
+    connection = parser.add_mutually_exclusive_group()
+    connection.add_argument("--tracker", default="dogtracker.local", help="Heltec IPv4 address or local hostname")
+    connection.add_argument("--serial", metavar="DEVICE", help="USB serial device of the LoRa base station")
     parser.add_argument("--port", type=int, default=8787, help="Dashboard port on this Pi")
     parser.add_argument("--offline", action="store_true", help="Start with the offline basemap")
     parser.add_argument("--kiosk", action="store_true", help="Launch full-screen Chromium")
@@ -117,7 +135,14 @@ def main():
     chromium = shutil.which("chromium") or shutil.which("chromium-browser")
     if options.kiosk and not chromium:
         parser.error("Chromium was not found. Install chromium or omit --kiosk.")
-    with make_server(options.tracker, options.port, options.offline) as server:
+    receiver = None
+    if options.serial:
+        try:
+            import serial  # noqa: F401
+        except ImportError:
+            parser.error("Install python3-serial to use the LoRa base station")
+        receiver = LoraReceiver(options.serial)
+    with (receiver or nullcontext()), make_server(options.tracker, options.port, options.offline, receiver) as server:
         url = f"http://127.0.0.1:{options.port}/"
         print(f"Dog Tracker is available at {url}", flush=True)
         if options.kiosk:

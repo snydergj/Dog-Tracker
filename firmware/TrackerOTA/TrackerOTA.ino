@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <DogTrackerRadio.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WebServer.h>
@@ -52,6 +53,8 @@ bool dashboardOpen = false;
 bool checkedForUpdate = false;
 bool buttonHandled = false;
 bool buttonPressed = false;
+bool radioReady = false;
+bool radioOnly = false;
 unsigned long networkStarted;
 unsigned long lastPortalNotice;
 unsigned long lastDashboardNotice;
@@ -386,7 +389,12 @@ void serviceNetwork() {
     buttonPressed = false;
     buttonDown = now;
     buttonHandled = false;
-    if (requestDirect && storage.putBool("direct", !directOpen)) ESP.restart();
+    if (requestDirect) {
+      if (radioOnly) {
+        storage.remove("direct");
+        if (trackerRadio::setLoraOnly(false)) ESP.restart();
+      } else if (storage.putBool("direct", !directOpen)) ESP.restart();
+    }
   } else {
     buttonPressed = true;
     if (!buttonHandled && now - buttonDown >= 3000) {
@@ -421,6 +429,31 @@ void serviceBattery(uint32_t now) {
   if (measured < 2800 || measured > 4350) batteryMillivolts = 0;
   else if (!batteryMillivolts) batteryMillivolts = measured;
   else batteryMillivolts = (batteryMillivolts * 3 + measured + 2) / 4;
+}
+
+void serviceRadio(uint32_t now) {
+  trackerRadio::serviceUsb(false);
+  if (!radioReady) return;
+  static uint32_t sentAt = millis() - 3000;
+  if (now - sentAt < 3000) return;
+  sentAt = now;
+  const bool hasFix = gpsStatus.hasFix(now);
+  const bool trusted = gpsStatus.trusted(now);
+  const bool accuracyPending = gpsStatus.estimatingAccuracy(now);
+  const Coordinates position = gpsStatus.position();
+  const double error = gpsStatus.horizontalErrorMeters(now);
+  const trackerRadio::Reading reading{
+      trackerRadio::kSchema,
+      static_cast<uint8_t>((hasFix ? trackerRadio::kHasFix : 0) | (trusted ? trackerRadio::kTrusted : 0) |
+                           (accuracyPending ? trackerRadio::kAccuracyPending : 0)),
+      static_cast<int8_t>(constrain(gpsStatus.satellites(now), -1, 127)),
+      trusted ? static_cast<int32_t>(lround(position.latitude * 1e7)) : 0,
+      trusted ? static_cast<int32_t>(lround(position.longitude * 1e7)) : 0,
+      gpsStatus.sampleId(), secondsUtc(now),
+      static_cast<uint16_t>(lround(constrain(gpsStatus.hdop(now), 0.0, 655.35) * 100)),
+      error > 0 ? static_cast<uint16_t>(max(1L, lround(min(error, 655.35) * 100))) : static_cast<uint16_t>(0),
+      static_cast<uint16_t>(batteryMillivolts)};
+  if (!trackerRadio::send(reading)) Serial.println("\nLORA ERROR transmit");
 }
 
 void refreshDashboard(uint32_t now) {
@@ -483,6 +516,8 @@ void setup() {
     storage.remove("setup");
     if (forceDirect) storage.remove("direct");
   }
+  radioReady = trackerRadio::begin(false);
+  radioOnly = radioReady && !forceSetup && trackerRadio::loraOnly();
   portal.on("/", HTTP_GET, [] {
     if (portalOpen) showForm();
     else sendDashboardAsset("text/html; charset=utf-8", directOpen ? dashboard::kDirectIndex : dashboard::kIndex);
@@ -501,6 +536,10 @@ void setup() {
   portal.on("/api/fences", HTTP_GET, sendFences);
   portal.on("/api/fences", HTTP_POST, saveFences);
   WiFi.persistent(false);
+  if (radioOnly) {
+    WiFi.mode(WIFI_OFF);
+    return;
+  }
   if (!forceSetup && forceDirect && startDirectWifi()) return;
   if (forceSetup || !settings.network[0]) {
     startPortal();
@@ -528,6 +567,7 @@ void loop() {
   fenceLight = fenceMonitor.update(gpsStatus, now);
   serviceBattery(now);
   serviceNetwork();
+  serviceRadio(now);
   refreshDashboard(now);
   delay(1);
 }
