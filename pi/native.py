@@ -88,9 +88,11 @@ class Dashboard:
         self.drawing = None
         self.fence_message = tk.StringVar(value=self.fence_load_error or "")
         self.phone = None
+        self.phone_qr = None
         self.phone_state = {}
         self.command_message = tk.StringVar()
-        self.phone_link = tk.StringVar(value="Start with --phone to share the screen on home Wi-Fi.")
+        self.phone_link = tk.StringVar(value="Start phone sharing to get a link and QR code.")
+        self.phone_note = tk.StringVar()
         self.tablet = fullscreen
         root.title("Dog Tracker")
         root.geometry("800x480")
@@ -131,7 +133,7 @@ class Dashboard:
         self.build_connection_screen()
         self.map.fence = self.selected_fence()
         self.show_map()
-        root.after(150, self.tick)
+        self.tick_job = root.after(150, self.tick)
 
     def set_fullscreen(self, enabled):
         self.tablet = enabled
@@ -141,7 +143,6 @@ class Dashboard:
         self.metrics = tk.StringVar(value="Waiting for collar  ·  Sats —  ·  RSSI —  ·  SNR —")
         self.map_note = tk.StringVar(value="Offline grid")
         self.map = TrackerMap(self.map_screen, self.map_note.set)
-        self.map.pack(expand=True, fill="both")
         ttk.Label(self.map_screen, textvariable=self.metrics, padding=(9, 3)).place(x=8, y=8)
         self.fence_notice = ttk.Label(self.map_screen, textvariable=self.fence_message, padding=(8, 4), wraplength=440)
         self.fence_notice.place(x=8, y=40)
@@ -149,21 +150,53 @@ class Dashboard:
             relx=1, x=-8, y=39, anchor="ne"
         )
         ttk.Label(self.map_screen, textvariable=self.command_message, padding=(8, 4), wraplength=440).place(x=8, y=70)
-        bottom = ttk.Frame(self.map_screen, padding=(5, 3))
-        bottom.place(relx=0.5, rely=1, y=-8, anchor="s")
-        self.center_button = ttk.Button(bottom, text="Center", command=self.map.center_on_collar, state="disabled")
-        self.center_button.pack(side="left", padx=2)
-        for name, amount in (("−", -1), ("+", 1)):
-            ttk.Button(bottom, text=name, width=3, command=lambda change=amount: self.map.change_zoom(change)).pack(
-                side="left", padx=2
-            )
-        self.trail_button = ttk.Button(bottom, text="Breadcrumbs on", command=self.toggle_trail, style="Active.TButton")
-        self.trail_button.pack(side="left", padx=2)
-        self.layer_button = ttk.Button(bottom, text="Show aerial", command=self.toggle_layer)
-        self.layer_button.pack(side="left", padx=2)
-        ttk.Button(bottom, text="Fence", command=self.toggle_fence_editor).pack(side="left", padx=2)
-        ttk.Button(bottom, text="Beep", command=lambda: self.send_signal("beep")).pack(side="left", padx=2)
-        ttk.Button(bottom, text="Vibrate", command=lambda: self.send_signal("vibrate")).pack(side="left", padx=2)
+        toolbar = ttk.Frame(self.map_screen, padding=(4, 2))
+        toolbar.pack(side="bottom", fill="x")
+        self.map.pack(expand=True, fill="both")
+        self.center_button = ttk.Button(toolbar, text="Center", width=6, command=self.map.center_on_collar, state="disabled")
+        self.trail_button = ttk.Button(toolbar, text="Trail on", width=8, command=self.toggle_trail, style="Active.TButton")
+        self.layer_button = ttk.Button(toolbar, text="Aerial", width=6, command=self.toggle_layer)
+        self.map_tools = (
+            self.center_button,
+            ttk.Button(toolbar, text="−", width=3, command=lambda: self.map.change_zoom(-1)),
+            ttk.Button(toolbar, text="+", width=3, command=lambda: self.map.change_zoom(1)),
+            self.trail_button,
+            self.layer_button,
+            ttk.Button(toolbar, text="Fence", width=5, command=self.toggle_fence_editor),
+            ttk.Button(toolbar, text="Beep", width=5, command=lambda: self.send_signal("beep")),
+            ttk.Button(toolbar, text="Vibrate", width=7, command=lambda: self.send_signal("vibrate")),
+        )
+        self.tool_rows = []
+        self.tool_layout = None
+        toolbar.bind("<Configure>", self.layout_map_tools)
+
+    def layout_map_tools(self, event):
+        width = event.width
+        if width < 20:
+            return
+        rows = [[]]
+        used = 0
+        for button in self.map_tools:
+            needed = button.winfo_reqwidth() + 4
+            if rows[-1] and used + needed > width - 8:
+                rows.append([])
+                used = 0
+            rows[-1].append(button)
+            used += needed
+        layout = tuple(map(len, rows))
+        if layout == self.tool_layout:
+            return
+        self.tool_layout = layout
+        for button in self.map_tools:
+            button.pack_forget()
+        for frame in self.tool_rows:
+            frame.pack_forget()
+        while len(self.tool_rows) < len(rows):
+            self.tool_rows.append(ttk.Frame(event.widget))
+        for frame, buttons in zip(self.tool_rows, rows):
+            frame.pack()
+            for button in buttons:
+                button.pack(in_=frame, side="left", padx=2, pady=2)
 
     def build_fence_editor(self):
         self.fence_panel = panel = ttk.Frame(self.map_screen, padding=8)
@@ -318,7 +351,14 @@ class Dashboard:
         ttk.Label(screen, text="Phone screen", style="Title.TLabel").pack(anchor="w", pady=(10, 4))
         link = ttk.Entry(screen, textvariable=self.phone_link, state="readonly")
         link.pack(fill="x")
-        ttk.Button(screen, text="Copy phone link", command=self.copy_phone_link).pack(anchor="w", pady=4)
+        phone_controls = ttk.Frame(screen)
+        phone_controls.pack(anchor="w", pady=4)
+        self.share_button = ttk.Button(phone_controls, text="Start phone sharing", command=self.toggle_phone, width=18)
+        self.qr_button = ttk.Button(phone_controls, text="Show QR", command=self.show_phone_qr, width=8, state="disabled")
+        self.copy_button = ttk.Button(phone_controls, text="Copy link", command=self.copy_phone_link, width=8, state="disabled")
+        for button in (self.share_button, self.qr_button, self.copy_button):
+            button.pack(side="left", padx=(0, 5))
+        ttk.Label(screen, textvariable=self.phone_note, wraplength=450).pack(anchor="w")
 
     def copy_phone_link(self):
         if self.phone:
@@ -326,13 +366,71 @@ class Dashboard:
             self.root.clipboard_append(self.phone.address)
 
     def start_phone(self, host):
+        self.phone_note.set("")
         try:
             self.phone = PhoneView(host, lambda: self.phone_state, self.phone_signal)
         except (OSError, ValueError) as error:
             self.phone_link.set(f"Phone screen unavailable: {error}")
         else:
             self.phone_link.set(self.phone.address)
+            self.share_button.configure(text="Stop phone sharing")
+            self.qr_button.configure(state="normal")
+            self.copy_button.configure(state="normal")
             print(f"Phone screen at {self.phone.address}", flush=True)
+
+    def toggle_phone(self):
+        if self.phone is None:
+            self.start_phone("auto")
+            return
+        self.close_phone_qr()
+        self.phone.close()
+        self.phone = None
+        self.phone_link.set("Phone sharing is off.")
+        self.phone_note.set("")
+        self.share_button.configure(text="Start phone sharing")
+        self.qr_button.configure(state="disabled")
+        self.copy_button.configure(state="disabled")
+
+    def close_phone_qr(self, _event=None):
+        if self.phone_qr is not None:
+            self.phone_qr.destroy()
+            self.phone_qr = None
+        return "break"
+
+    def show_phone_qr(self):
+        if self.phone is None:
+            return
+        if self.phone_qr is not None:
+            self.phone_qr.lift()
+            return
+        try:
+            from qrcode import QRCode
+        except ImportError:
+            self.phone_note.set("Install python3-qrcode for the QR code, or use Copy link.")
+            return
+        self.phone_note.set("")
+        qr = QRCode(border=4)
+        qr.add_data(self.phone.address)
+        matrix = qr.get_matrix()
+        pixels = max(3, min(6, (self.root.winfo_height() - 120) // len(matrix)))
+        size = len(matrix) * pixels
+        dialog = self.phone_qr = tk.Toplevel(self.root)
+        dialog.title("Connect phone")
+        dialog.transient(self.root)
+        dialog.protocol("WM_DELETE_WINDOW", self.close_phone_qr)
+        dialog.bind("<Escape>", self.close_phone_qr)
+        panel = ttk.Frame(dialog, padding=10)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Scan with your camera on the same Wi-Fi.", wraplength=size).pack(pady=(0, 8))
+        canvas = tk.Canvas(panel, width=size, height=size, background="white", highlightthickness=0)
+        for y, line in enumerate(matrix):
+            for x, dark in enumerate(line):
+                if dark:
+                    canvas.create_rectangle(x * pixels, y * pixels, (x + 1) * pixels, (y + 1) * pixels,
+                                            fill="black", outline="")
+        canvas.pack()
+        ttk.Button(panel, text="Close", command=self.close_phone_qr).pack(pady=(8, 0))
+        dialog.grab_set()
 
     def phone_signal(self, action):
         receiver = self.receiver
@@ -397,7 +495,7 @@ class Dashboard:
         trail = self.breadcrumbs
         trail.enabled = not trail.enabled
         trail.pause()
-        self.trail_button.configure(text="Breadcrumbs on" if trail.enabled else "Breadcrumbs off",
+        self.trail_button.configure(text="Trail on" if trail.enabled else "Trail off",
                                     style="Active.TButton" if trail.enabled else "TButton")
         self.map.trail = trail.points if trail.enabled else ()
         self.map.redraw()
@@ -408,7 +506,7 @@ class Dashboard:
         except ImportError:
             self.map_note.set("Install python3-pil.imagetk for aerial imagery")
             return
-        self.layer_button.configure(text="Show grid" if self.map.mode == "Aerial" else "Show aerial")
+        self.layer_button.configure(text="Grid" if self.map.mode == "Aerial" else "Aerial")
 
     def tick(self):
         packet = self.receiver.status() if self.receiver else None
@@ -456,9 +554,10 @@ class Dashboard:
             self.phone_state = dict(link=packet is not None, point=self.point, fresh=fresh, trail=list(trail),
                                     metrics=self.metrics.get(), fence=fence, fenceStatus=self.fence_message.get(),
                                     command=command)
-        self.root.after(350, self.tick)
+        self.tick_job = self.root.after(350, self.tick)
 
     def close(self):
+        self.root.after_cancel(self.tick_job)
         if self.phone:
             self.phone.close()
         self.disconnect()
