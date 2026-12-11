@@ -134,11 +134,12 @@ class TrackerMap(tk.Canvas):
         self.bind("<Button-4>", lambda _: self.change_zoom(1))
         self.bind("<Button-5>", lambda _: self.change_zoom(-1))
         if sys.platform.startswith("linux") and self.tk.call("tk", "windowingsystem") == "x11":
-            self.after_idle(self.enable_touch)
+            self.touch_binding = self.bind("<Map>", self.enable_touch, add="+")
 
-    def enable_touch(self):
+    def enable_touch(self, _event):
         from x11_touch import TouchInput
 
+        self.unbind("<Map>", self.touch_binding)
         try:
             self.touch_input = TouchInput(self, self.handle_touch)
         except (AttributeError, OSError) as error:

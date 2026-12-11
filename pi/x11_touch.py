@@ -9,6 +9,7 @@ GENERIC_EVENT = 35
 DISPLAY = C.c_void_p
 WINDOW = C.c_ulong
 INT = C.c_int
+ERROR_HANDLER = C.CFUNCTYPE(INT, DISPLAY, C.c_void_p)
 
 
 class Mask(C.Structure):
@@ -73,9 +74,29 @@ class TouchInput:
             bits[event_type // 8] |= 1 << (event_type % 8)
         mask = Mask(1, len(bits), bits)  # XIAllMasterDevices
         select = function(xi, "XISelectEvents", INT, DISPLAY, WINDOW, C.POINTER(Mask), INT)
-        if select(self.display, widget.winfo_id(), C.byref(mask), 1):
+        sync = function(x11, "XSync", INT, DISPLAY, INT)
+        set_error_handler = function(x11, "XSetErrorHandler", C.c_void_p, C.c_void_p)
+        window = widget.winfo_id()
+        failed = False
+
+        @ERROR_HANDLER
+        def handle_error(display, event):
+            nonlocal failed
+            if display == self.display:
+                failed = True
+                return 0
+            return ERROR_HANDLER(previous_handler)(display, event)
+
+        # XInput can reject a window asynchronously. Contain errors from the
+        # dedicated connection and restore Tk's handler before returning.
+        previous_handler = set_error_handler(C.cast(handle_error, C.c_void_p))
+        try:
+            status = select(self.display, window, C.byref(mask), 1)
+            sync(self.display, 0)
+        finally:
+            set_error_handler(previous_handler)
+        if status or failed:
             raise OSError("Could not select touchscreen events")
-        function(x11, "XFlush", INT, DISPLAY)(self.display)
         self.fd = function(x11, "XConnectionNumber", INT, DISPLAY)(self.display)
         widget.tk.createfilehandler(self.fd, READABLE, self.drain)
 

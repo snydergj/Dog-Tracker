@@ -47,7 +47,15 @@ git pull --ff-only
 python3 pi/shortcut.py
 ```
 
-Close the dashboard launched from Terminal, then open the new **Dog Tracker** icon. It updates the checkout with a fast-forward pull, opens the native app fullscreen and detects the USB base station. If the update fails or times out, it opens the installed copy. The last update log is at `~/.local/state/dog-tracker/launch.log` unless you set `XDG_STATE_HOME`.
+Close any running dashboard, then choose **Raspberry menu → Accessories → Dog Tracker**. If you use the desktop icon and the Pi asks what to do with it, choose **Execute**. The **Open** option shows the shortcut in Mousepad.
+
+The launcher updates the checkout with a fast-forward pull, opens the native app fullscreen and detects the USB base station. If the update fails or times out, it opens the installed copy. The last update log is at `~/.local/state/dog-tracker/launch.log` unless you set `XDG_STATE_HOME`.
+
+You can also run the launcher from a Terminal on the Pi desktop.
+
+```bash
+python3 ~/Dog-Tracker/pi/shortcut.py --launch
+```
 
 The map opens on an offline grid. **Satellite** loads USGS aerial imagery when the Pi has internet. Drag to pan, pinch to zoom on a physical touchscreen that sends XInput2 touch events, or use **−** and **+**. Tap **Center** to resume following the collar. **Trail off** hides the breadcrumbs and pauses recording. Turning it back on shows earlier segments and starts a new segment at the next fix. The collar pin stays visible in both modes. Use **Exit** to quit or **Esc** to leave fullscreen.
 
