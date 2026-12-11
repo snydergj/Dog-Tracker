@@ -17,6 +17,8 @@ constexpr int kReset = 12;
 constexpr int kBusy = 13;
 constexpr int kBeeperPin = 17;
 constexpr int kMotorPin = 6;
+constexpr unsigned kBeepPulses = 3;
+constexpr uint64_t kBeepStepUs = 100000;
 constexpr size_t kKeyBytes = 32;
 constexpr size_t kNonceBytes = 12;
 constexpr size_t kTagBytes = 16;
@@ -38,6 +40,8 @@ uint64_t lastReading;
 uint32_t radioAt;
 uint32_t readingAt;
 uint8_t outputs;
+esp_timer_handle_t beeperTimer;
+unsigned beeperEdges;
 esp_timer_handle_t motorTimer;
 constexpr uint16_t kCommand = 2;
 constexpr uint16_t kReply = 3;
@@ -133,6 +137,30 @@ void report(uint32_t identifier, unsigned result) {
   Serial.printf("LORA RESULT %lu %s\n", static_cast<unsigned long>(identifier), kResults[result]);
 }
 
+bool initOutput(int pin, esp_timer_handle_t &timer, esp_timer_cb_t callback, const char *name) {
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  esp_timer_create_args_t args{};
+  args.callback = callback;
+  args.name = name;
+  return esp_timer_create(&args, &timer) == ESP_OK;
+}
+
+void stepBeeper(void *) {
+  ++beeperEdges;
+  digitalWrite(kBeeperPin, beeperEdges % 2 ? LOW : HIGH);
+  if (beeperEdges == 2 * kBeepPulses - 1) esp_timer_stop(beeperTimer);
+}
+
+bool startBeeper() {
+  if (esp_timer_is_active(beeperTimer)) return false;
+  beeperEdges = 0;
+  digitalWrite(kBeeperPin, HIGH);
+  if (esp_timer_start_periodic(beeperTimer, kBeepStepUs) == ESP_OK) return true;
+  digitalWrite(kBeeperPin, LOW);
+  return false;
+}
+
 void stopMotor(void *) { digitalWrite(kMotorPin, LOW); }
 }
 
@@ -140,15 +168,8 @@ bool begin(bool receiver) {
   if (!prefs.begin("tracker-radio", false)) return false;
   if (!receiver) {
     outputs = prefs.getUChar("outputs", 0) & 3;
-    if (outputs & 1) { pinMode(kBeeperPin, OUTPUT); digitalWrite(kBeeperPin, LOW); }
-    if (outputs & 2) {
-      pinMode(kMotorPin, OUTPUT);
-      digitalWrite(kMotorPin, LOW);
-      esp_timer_create_args_t timerArgs{};
-      timerArgs.callback = stopMotor;
-      timerArgs.name = "collar-motor";
-      if (esp_timer_create(&timerArgs, &motorTimer) != ESP_OK) outputs &= ~2;
-    }
+    if ((outputs & 1) && !initOutput(kBeeperPin, beeperTimer, stepBeeper, "collar-beeper")) outputs &= ~1;
+    if ((outputs & 2) && !initOutput(kMotorPin, motorTimer, stopMotor, "collar-motor")) outputs &= ~2;
   }
   uint8_t key[kKeyBytes];
   if (prefs.getBytesLength("key") != sizeof(key) || prefs.getBytes("key", key, sizeof(key)) != sizeof(key)) {
@@ -264,8 +285,9 @@ void serviceSignals(bool receiver) {
   else if (lastOutput && now - lastOutput < 4000) command.result = 2;
   else {
     lastOutput = now;
-    if (command.action == 1) tone(kBeeperPin, 2400, 180);
-    else if (esp_timer_start_once(motorTimer, 250000) == ESP_OK) {
+    if (command.action == 1) {
+      if (!startBeeper()) command.result = 2;
+    } else if (esp_timer_start_once(motorTimer, 250000) == ESP_OK) {
       digitalWrite(kMotorPin, HIGH);
     } else command.result = 2;
   }
