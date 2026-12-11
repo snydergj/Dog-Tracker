@@ -67,6 +67,10 @@ class NativeFencesTest(unittest.TestCase):
         identifier = receiver._command[0]
         receiver._read_command_result(f"LORA RESULT {identifier + 1} OK".encode())
         self.assertEqual(receiver.command_status(), "Queued")
+        receiver._command = (identifier, "beep", time.monotonic() - 8, "Sent to base")
+        self.assertEqual(receiver.command_status(), "No command response from USB base")
+        receiver._read_command_result(f"LORA RESULT {identifier} EXPIRED".encode())
+        self.assertEqual(receiver.command_status(), "Base received command · no collar reply")
         receiver._read_command_result(f"LORA RESULT {identifier} DISABLED".encode())
         self.assertEqual(receiver.command_status(), "Collar output is disabled")
 

@@ -100,7 +100,7 @@ class LoraReceiver:
                 return ""
             _, _, started, status = self._command
             if status in ("Queued", "Sent to base") and time.monotonic() - started >= 7:
-                return "No confirmation from collar"
+                return "No command response from USB base"
             return status
 
     def _write_command(self, port):
@@ -116,7 +116,7 @@ class LoraReceiver:
         if len(parts) != 4 or parts[:2] != [b"LORA", b"RESULT"] or not parts[2].isdigit():
             return
         status = {b"OK": "Collar confirmed output", b"DISABLED": "Collar output is disabled",
-                  b"BUSY": "Collar is busy", b"EXPIRED": "No confirmation from collar"}.get(parts[3])
+                  b"BUSY": "Collar is busy", b"EXPIRED": "Base received command · no collar reply"}.get(parts[3])
         with self._commands:
             if status and self._command and int(parts[2]) == self._command[0]:
                 self._command = (*self._command[:3], status)
