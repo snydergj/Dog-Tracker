@@ -112,7 +112,7 @@ class LoraReceiver:
                     self._command = (identifier, action, started, "Sent to base")
 
     def _read_command_result(self, line):
-        _, marker, result = line.rpartition(b"LORA RESULT ")
+        _, marker, result = bytes(line).rpartition(b"LORA RESULT ")
         parts = result.split()
         if not marker or len(parts) != 2 or not parts[0].isdigit():
             return

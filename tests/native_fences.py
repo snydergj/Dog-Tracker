@@ -75,7 +75,8 @@ class NativeFencesTest(unittest.TestCase):
         self.assertEqual(receiver.command_status(), "No command response from USB base")
         receiver._read_command_result(f"LORA RESULT {identifier} EXPIRED".encode())
         self.assertEqual(receiver.command_status(), "Base received command · no collar reply")
-        receiver._read_command_result(f'{{"protocol":1,LORA RESULT {identifier} DISABLED'.encode())
+        reply = bytearray(f'{{"protocol":1,LORA RESULT {identifier} DISABLED'.encode())
+        receiver._read_command_result(reply)
         self.assertEqual(receiver.command_status(), "Collar output is disabled")
 
     def test_center_reports_the_saved_rule(self):
