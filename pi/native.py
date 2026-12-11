@@ -58,6 +58,10 @@ class Breadcrumbs:
             self.points.append(None)
         self.anchor = None
 
+    def clear(self):
+        self.points.clear()
+        self.anchor = None
+
     def add(self, packet, point):
         if packet["sample"] == self.last_sample:
             return
@@ -180,6 +184,7 @@ class Dashboard:
             ttk.Button(toolbar, text="−", width=3, command=lambda: self.map.change_zoom(-1)),
             ttk.Button(toolbar, text="+", width=3, command=lambda: self.map.change_zoom(1)),
             self.trail_button,
+            ttk.Button(toolbar, text="Clear trail", width=9, command=self.clear_trail),
             self.layer_button,
             ttk.Button(toolbar, text="Fence", width=5, command=self.toggle_fence_editor),
             ttk.Button(toolbar, text="Beep", width=5, command=lambda: self.send_signal("beep")),
@@ -579,7 +584,7 @@ class Dashboard:
             return
         self.disconnect()
         self.point = None
-        self.breadcrumbs.points.clear()
+        self.breadcrumbs.clear()
         self.breadcrumbs.last_sample = None
         self.map.follow = True
         self.map.set_collar(None, False, ())
@@ -601,6 +606,11 @@ class Dashboard:
         self.trail_button.configure(text="Trail on" if trail.enabled else "Trail off",
                                     style="Active.TButton" if trail.enabled else "TButton")
         self.map.trail = trail.points if trail.enabled else ()
+        self.map.redraw()
+
+    def clear_trail(self):
+        self.breadcrumbs.clear()
+        self.map.trail = ()
         self.map.redraw()
 
     def toggle_layer(self):
