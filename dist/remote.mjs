@@ -68,16 +68,16 @@ async function poll() {
       else segments.push([]);
     }
     trail.setLatLngs(segments);
-    const nextFence = JSON.stringify(state.fence);
+    const fences = state.fences ?? (state.fence ? [state.fence] : []);
+    const nextFence = JSON.stringify(fences);
     if (nextFence !== fenceKey) {
       fenceKey = nextFence;
       fenceLayer?.remove();
-      const fence = state.fence;
-      if (fence) {
-        const style = { color: '#78d99e', fillOpacity: .08, interactive: false };
-        fenceLayer = (fence.shape === 'circle' ? L.circle(fence.center, { ...style, radius: fence.radiusFeet * .3048 }) :
-          L.polygon(fence.points, style)).addTo(map);
-      }
+      fenceLayer = L.layerGroup(fences.map(fence => {
+        const style = { color: fence.mode === 'outside' ? '#f5a778' : '#78d99e', fillOpacity: .08, interactive: false };
+        return fence.shape === 'circle' ? L.circle(fence.center, { ...style, radius: fence.radiusFeet * .3048 }) :
+          L.polygon(fence.points, style);
+      })).addTo(map);
     }
   } catch {
     status.textContent = 'Pi unavailable · reconnecting';

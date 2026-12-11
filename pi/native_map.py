@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from io import BytesIO
 import math
+import sys
 import time
 import tkinter as tk
 from urllib.request import urlopen
@@ -32,6 +33,16 @@ def wrapped_delta(value, origin):
 def meters_per_pixel(world_y, zoom):
     latitude = math.atan(math.sinh(math.pi * (1 - 2 * world_y)))
     return EARTH_CIRCUMFERENCE * math.cos(latitude) / (TILE_SIZE << zoom)
+
+
+def pinch_view(anchor, start_zoom, start_distance, first, second, width, height):
+    distance = math.dist(first, second)
+    zoom = max(2, min(20, start_zoom + round(math.log2(max(1, distance) / start_distance))))
+    scale = TILE_SIZE << zoom
+    midpoint = tuple((a + b) / 2 for a, b in zip(first, second))
+    center = ((anchor[0] - (midpoint[0] - width / 2) / scale) % 1,
+              max(0, min(1, anchor[1] - (midpoint[1] - height / 2) / scale)))
+    return center, zoom
 
 
 @lru_cache(maxsize=24)
@@ -108,15 +119,30 @@ class TrackerMap(tk.Canvas):
         self.mode = "Grid"
         self.imagery = None
         self.fence = None
+        self.keep_out = None
         self.draft = None
         self.on_pick = None
+        self.touch_input = None
+        self.touches = {}
+        self.pinch = None
         self.bind("<Configure>", lambda _: self.redraw())
-        self.bind("<ButtonPress-1>", self.start_pan)
-        self.bind("<B1-Motion>", self.pan)
-        self.bind("<ButtonRelease-1>", self.pick)
+        self.bind("<Unmap>", self.cancel_touch)
+        self.bind("<ButtonPress-1>", lambda event: self.start_pan(event.x, event.y))
+        self.bind("<B1-Motion>", lambda event: self.pan(event.x, event.y))
+        self.bind("<ButtonRelease-1>", lambda event: self.pick(event.x, event.y))
         self.bind("<MouseWheel>", lambda event: self.change_zoom(1 if event.delta > 0 else -1))
         self.bind("<Button-4>", lambda _: self.change_zoom(1))
         self.bind("<Button-5>", lambda _: self.change_zoom(-1))
+        if sys.platform.startswith("linux") and self.tk.call("tk", "windowingsystem") == "x11":
+            self.after_idle(self.enable_touch)
+
+    def enable_touch(self):
+        from x11_touch import TouchInput
+
+        try:
+            self.touch_input = TouchInput(self, self.handle_touch)
+        except (AttributeError, OSError) as error:
+            print(f"Map touch gestures unavailable: {error}", flush=True)
 
     def set_mode(self, mode):
         if mode == "Aerial" and self.imagery is None:
@@ -127,8 +153,14 @@ class TrackerMap(tk.Canvas):
         self.redraw()
 
     def close(self):
+        if self.touch_input:
+            self.touch_input.close()
         if self.imagery:
             self.imagery.close()
+
+    def cancel_touch(self, _event=None):
+        self.touches.clear()
+        self.pinch = self.drag = None
 
     def set_collar(self, point, fresh, trail):
         if point is not None:
@@ -153,29 +185,58 @@ class TrackerMap(tk.Canvas):
         self.zoom = max(2, min(20, self.zoom + amount))
         self.redraw()
 
-    def start_pan(self, event):
-        self.drag = event.x, event.y, self.center
+    def start_pan(self, x, y):
+        self.drag = x, y, self.center
 
-    def pan(self, event):
+    def pan(self, x, y):
         if self.drag is None:
             return
         last_x, last_y, center = self.drag
-        if math.hypot(event.x - last_x, event.y - last_y) < 5:
+        if math.hypot(x - last_x, y - last_y) < 5:
             return
         scale = TILE_SIZE << self.zoom
-        self.center = (center[0] - (event.x - last_x) / scale) % 1, max(
-            0, min(1, center[1] - (event.y - last_y) / scale)
+        self.center = (center[0] - (x - last_x) / scale) % 1, max(
+            0, min(1, center[1] - (y - last_y) / scale)
         )
         self.follow = False
         self.redraw()
 
-    def pick(self, event):
-        drag, self.drag = self.drag, None
-        if drag is None or self.on_pick is None or math.hypot(event.x - drag[0], event.y - drag[1]) >= 5:
-            return
+    def world_at(self, x, y):
         scale = TILE_SIZE << self.zoom
-        self.on_pick(unproject(self.center[0] + (event.x - self.winfo_width() / 2) / scale,
-                               self.center[1] + (event.y - self.winfo_height() / 2) / scale))
+        return self.center[0] + (x - self.winfo_width() / 2) / scale, self.center[1] + (y - self.winfo_height() / 2) / scale
+
+    def pick(self, x, y):
+        drag, self.drag = self.drag, None
+        if drag is None or self.on_pick is None or math.hypot(x - drag[0], y - drag[1]) >= 5:
+            return
+        self.on_pick(unproject(*self.world_at(x, y)))
+
+    def handle_touch(self, event, identifier, x, y):
+        if event == "begin":
+            self.touches[identifier] = (x, y)
+            if len(self.touches) == 1:
+                self.start_pan(x, y)
+            elif len(self.touches) == 2:
+                first, second = self.touches.values()
+                midpoint = tuple((a + b) / 2 for a, b in zip(first, second))
+                self.pinch = (self.world_at(*midpoint), self.zoom, max(1, math.dist(first, second)))
+                self.drag = None
+                self.follow = False
+        elif identifier in self.touches and event == "update":
+            self.touches[identifier] = (x, y)
+            if self.pinch and len(self.touches) == 2:
+                self.center, self.zoom = pinch_view(*self.pinch, *self.touches.values(),
+                                                    self.winfo_width(), self.winfo_height())
+                self.redraw()
+            elif self.pinch is None and len(self.touches) == 1:
+                self.pan(x, y)
+        elif identifier in self.touches and event == "end":
+            del self.touches[identifier]
+            if not self.touches:
+                if self.pinch is None:
+                    self.pick(x, y)
+                self.pinch = None
+                self.drag = None
 
     def redraw(self):
         width, height = self.winfo_width(), self.winfo_height()
@@ -205,14 +266,17 @@ class TrackerMap(tk.Canvas):
             x, y = project(*point)
             return width / 2 + wrapped_delta(x, center_x) * scale, y * scale - top
 
-        fence = self.draft if self.draft is not None else self.fence
-        if fence is not None:
-            color = "#a8fac3" if self.draft is not None else "#78d99e"
+        fences = (self.fence, self.keep_out, self.draft)
+        for fence in fences:
+            if fence is None:
+                continue
+            draft = fence is self.draft
+            color = "#f5a778" if fence["mode"] == "outside" else "#a8fac3" if draft else "#78d99e"
             if fence.get("shape") == "circle" and fence.get("center") is not None:
                 x, y = screen(fence["center"])
                 radius = fence["radiusFeet"] * 0.3048 / meters_per_pixel(project(*fence["center"])[1], self.zoom)
                 self.create_oval(x - radius, y - radius, x + radius, y + radius, outline=color, width=3)
-                if self.draft is not None:
+                if draft:
                     self.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="")
             elif fence.get("points"):
                 corners = [screen(point) for point in fence["points"]]
@@ -220,7 +284,7 @@ class TrackerMap(tk.Canvas):
                     self.create_polygon(*corners, fill="", outline=color, width=3)
                 elif len(corners) == 2:
                     self.create_line(*corners, fill=color, width=3)
-                if self.draft is not None:
+                if draft:
                     for x, y in corners:
                         self.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="")
 

@@ -1,5 +1,6 @@
 """Regression tests for saved fence presets and received-fix confirmation."""
 
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -24,7 +25,25 @@ class NativeFencesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "fences.json"
             save_presets([self.circle, polygon], 1, path)
-            self.assertEqual(load_presets(path), ([self.circle, polygon], 1))
+            self.assertEqual(load_presets(path), ([self.circle, polygon], 1, -1))
+
+    def test_nested_keep_out_preserves_legacy_presets_and_alerts(self):
+        zone = dict(self.circle, name="Garden", radiusFeet=25, mode="outside")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fences.json"
+            path.write_text(json.dumps({"presets": [self.circle, zone], "active": 0}), encoding="utf-8")
+            self.assertEqual(load_presets(path), ([self.circle, zone], 0, -1))
+            save_presets([self.circle, zone], 0, path, keep_out=1)
+            self.assertEqual(load_presets(path), ([self.circle, zone], 0, 1))
+
+        main, extra = FenceMonitor(), FenceMonitor()
+        packet = dict(trusted=True, accuracyPending=False, horizontalErrorM=2, latitude=32, longitude=-95)
+        for count in range(3):
+            sample = dict(packet, sample=str(count))
+            self.assertEqual(main.sample(self.circle, sample, count * 3), ("100.0 ft inside fence", 0))
+            message, level = extra.sample(zone, sample, count * 3)
+        self.assertEqual((message, level), ("25.0 ft inside keep-out zone", 4))
+        self.assertGreater(extra.priority, main.priority)
 
     def test_three_distinct_fixes_required(self):
         monitor = FenceMonitor()

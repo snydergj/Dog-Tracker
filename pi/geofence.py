@@ -58,7 +58,7 @@ def load_presets(path=FENCE_PATH):
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return [], -1
+        return [], -1, -1
     if not isinstance(document, dict):
         raise ValueError("Invalid saved fences")
     presets, active = document.get("presets"), document.get("active")
@@ -66,13 +66,17 @@ def load_presets(path=FENCE_PATH):
         raise ValueError("Invalid saved fences")
     if type(active) is not int or not -1 <= active < len(presets):
         raise ValueError("Invalid active fence")
-    return presets, active
+    keep_out = document.get("keepOut", -1)
+    if (type(keep_out) is not int or not -1 <= keep_out < len(presets)
+            or (keep_out >= 0 and (keep_out == active or presets[keep_out]["mode"] != "outside"))):
+        raise ValueError("Invalid extra keep-out zone")
+    return presets, active, keep_out
 
 
-def save_presets(presets, active, path=FENCE_PATH):
+def save_presets(presets, active, path=FENCE_PATH, *, keep_out=-1):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"presets": presets, "active": active}), encoding="utf-8")
+    temporary.write_text(json.dumps({"presets": presets, "active": active, "keepOut": keep_out}), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -108,6 +112,7 @@ class FenceMonitor:
         self.outside_since = None
         self.outside_count = 0
         self.announced = 0
+        self.priority = 0
         self.message = "Waiting for a reliable GPS fix"
 
     def sample(self, fence, packet, now=None):
@@ -132,6 +137,7 @@ class FenceMonitor:
             self.outside_since, self.outside_count = None, 0
         if abs(distance) <= margin:
             self.message = f"{abs(distance):.1f} ft from boundary · GPS uncertainty overlaps"
+            self.priority = 1
         elif distance > 0:
             self.outside_since = now if self.outside_since is None else self.outside_since
             self.outside_count += 1
@@ -139,11 +145,13 @@ class FenceMonitor:
             position = "inside keep-out zone" if keep_out else "outside fence"
             self.message = f"{distance:.1f} ft {position}" + ("" if confirmed else " · Checking crossing")
             level = 4 if confirmed else 0
+            self.priority = 5 if confirmed else 4
         else:
             clearance = -distance - margin
             while self.announced and clearance > thresholds[self.announced - 1] + 3:
                 self.announced -= 1
             level = sum(clearance <= threshold for threshold in thresholds[:3])
+            self.priority = level
             position = "clear of keep-out zone" if keep_out else "inside fence"
             self.message = f"{-distance:.1f} ft {position}"
             if level:
