@@ -227,11 +227,14 @@ class Dashboard:
     def refresh_fence_choice(self):
         self.fence_choice["values"] = ("Fences off", *[f"{i + 1} • {fence['name']}" for i, fence in enumerate(self.presets)])
         self.fence_choice.current(self.active_fence + 1)
+        self.show_saved_rule()
 
     def toggle_fence_editor(self):
         if self.fence_panel.winfo_manager():
             self.fence_panel.place_forget()
         else:
+            if self.drawing is None:
+                self.show_saved_rule()
             self.fence_panel.place(relx=1, x=-8, y=64, anchor="ne")
 
     def choose_fence(self, _):
@@ -251,9 +254,18 @@ class Dashboard:
         self.cancel_edit()
         return True
 
+    def show_saved_rule(self):
+        fence = self.selected_fence()
+        self.set_rule(fence is not None and fence["mode"] == "outside")
+
+    def set_rule(self, keep_out):
+        self.keep_out.set(keep_out)
+        self.rule_button.configure(text="Keep out" if keep_out else "Stay inside")
+
     def toggle_rule(self):
-        self.keep_out.set(not self.keep_out.get())
-        self.rule_button.configure(text="Keep out" if self.keep_out.get() else "Stay inside")
+        self.set_rule(not self.keep_out.get())
+        if self.drawing is None and self.selected_fence() is not None:
+            self.fence_message.set("Tap Save to apply the rule to this fence")
 
     def start_drawing(self, shape):
         self.drawing = {"shape": shape, "points": []}
@@ -299,6 +311,16 @@ class Dashboard:
 
     def save_fence(self):
         fence = self.draft_fence()
+        if fence is None:
+            saved = self.selected_fence()
+            if saved is None:
+                self.fence_message.set("Draw or select a fence to save")
+                return
+            presets = self.presets[:]
+            presets[self.active_fence] = dict(saved, mode="outside" if self.keep_out.get() else "inside")
+            if self.persist_fences(presets, self.active_fence):
+                self.fence_panel.place_forget()
+            return
         if not validate(fence):
             self.fence_message.set("Enter a name and draw a valid polygon or circle")
             return
@@ -314,6 +336,7 @@ class Dashboard:
 
     def cancel_edit(self):
         self.drawing = self.map.draft = self.map.on_pick = None
+        self.show_saved_rule()
         self.fence_notice.configure(foreground="#dfebf6")
         fence = self.selected_fence()
         self.fence_message.set(fence["name"] if fence else "")
@@ -531,7 +554,8 @@ class Dashboard:
         fence = self.selected_fence()
         if fence is not None and self.drawing is None:
             status, level = self.fence_monitor.sample(fence, packet)
-            self.fence_message.set(f"{fence['name']} · {status}")
+            rule = "Keep out" if fence["mode"] == "outside" else "Stay inside"
+            self.fence_message.set(f"{fence['name']} · {rule} · {status}")
             tint = "#ff9a8a" if self.fence_monitor.announced == 4 else "#ffda91" if self.fence_monitor.announced else "#dfebf6"
             self.fence_notice.configure(foreground=tint)
             if level and self.alerts_enabled:

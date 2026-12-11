@@ -51,6 +51,19 @@ class NativeFencesTest(unittest.TestCase):
         receiver._read_command_result(f"LORA RESULT {identifier} DISABLED".encode())
         self.assertEqual(receiver.command_status(), "Collar output is disabled")
 
+    def test_center_reports_the_saved_rule(self):
+        packet = dict(trusted=True, accuracyPending=False, horizontalErrorM=2,
+                      latitude=32, longitude=-95, sample="a")
+        monitor = FenceMonitor()
+        self.assertEqual(monitor.sample(self.circle, packet, 0), ("100.0 ft inside fence", 0))
+        monitor.reset()
+        keep_out = dict(self.circle, mode="outside")
+        self.assertEqual(monitor.sample(keep_out, packet, 0),
+                         ("100.0 ft inside keep-out zone · Checking crossing", 0))
+        monitor.sample(keep_out, dict(packet, sample="b"), 3)
+        self.assertEqual(monitor.sample(keep_out, dict(packet, sample="c"), 6),
+                         ("100.0 ft inside keep-out zone", 4))
+
 
 if __name__ == "__main__":
     unittest.main()

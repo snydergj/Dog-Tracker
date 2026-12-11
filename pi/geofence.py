@@ -121,7 +121,8 @@ class FenceMonitor:
             self.reset()
         self.last_sample, self.last_at = packet["sample"], now
         distance = boundary_feet(fence, (packet["latitude"], packet["longitude"]))
-        if fence["mode"] == "outside":
+        keep_out = fence["mode"] == "outside"
+        if keep_out:
             distance = -distance
         error = packet["horizontalErrorM"]
         margin = max(5, 2 * error / 0.3048) if error > 0 else 20
@@ -135,14 +136,16 @@ class FenceMonitor:
             self.outside_since = now if self.outside_since is None else self.outside_since
             self.outside_count += 1
             confirmed = self.outside_count >= 3 and now - self.outside_since >= 3
-            self.message = f"{distance:.1f} ft beyond allowed area" + ("" if confirmed else " · Checking crossing")
+            position = "inside keep-out zone" if keep_out else "outside fence"
+            self.message = f"{distance:.1f} ft {position}" + ("" if confirmed else " · Checking crossing")
             level = 4 if confirmed else 0
         else:
             clearance = -distance - margin
             while self.announced and clearance > thresholds[self.announced - 1] + 3:
                 self.announced -= 1
             level = sum(clearance <= threshold for threshold in thresholds[:3])
-            self.message = f"{-distance:.1f} ft inside allowed area"
+            position = "clear of keep-out zone" if keep_out else "inside fence"
+            self.message = f"{-distance:.1f} ft {position}"
             if level:
                 self.message += f" · Within {thresholds[level - 1]} ft after GPS margin"
         if level <= self.announced:

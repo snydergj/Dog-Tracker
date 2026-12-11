@@ -37,9 +37,23 @@ python3 pi/native.py --serial /dev/ttyACM0
 
 Use the base station’s actual serial device if it differs. With no `--serial` option, one connected Heltec is selected automatically. Use **Connection** to choose a port or diagnose a missing or busy device.
 
+#### Desktop shortcut
+
+From the Pi’s Terminal, run this once to add **Dog Tracker** to the desktop and the **Accessories** menu.
+
+```bash
+cd ~/Dog-Tracker
+git pull --ff-only
+python3 pi/shortcut.py
+```
+
+Close the dashboard launched from Terminal, then open the new **Dog Tracker** icon. It updates the checkout with a fast-forward pull, opens the native app fullscreen and detects the USB base station. If the update fails or times out, it opens the installed copy. The last update log is at `~/.local/state/dog-tracker/launch.log` unless you set `XDG_STATE_HOME`.
+
 The map opens on an offline grid. **Satellite** loads USGS aerial imagery when the Pi has internet. Drag to pan, use **−** or **+** to zoom, and tap **Center** to resume following the collar. **Trail off** hides the breadcrumbs and pauses recording. Turning it back on shows earlier segments and starts a new segment at the next fix. The collar pin stays visible in both modes. Use **Exit** to quit or **Esc** to leave fullscreen.
 
 Tap **Fence** to name a new polygon or circle. Choose **Stay inside** or **Keep out**. Tap the map to add polygon corners or set a circle’s center and enter its radius in feet. Tap **Save** to add it to the preset list. Saving with an existing name replaces that preset. **Fences off** disables the active boundary. Presets are stored on the Pi across restarts. **Alerts on** plays a local Pi sound at the 20, 10, and 5 ft approach thresholds and on a confirmed exit. Allow for GPS uncertainty when testing the thresholds. The app needs three distinct reliable fixes beyond the margin to confirm a crossing. Attach speakers to the Pi or use HDMI audio to hear alerts.
+
+The map shows the active fence’s saved rule. To change just the rule, open **Fence**, select the preset, tap **Stay inside** or **Keep out** to switch it, and tap **Save**.
 
 #### Phone screen and manual collar signals
 
