@@ -64,6 +64,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 attributes += b" data-lora-base"
             if self.server.offline:
                 attributes += b" data-direct-wifi"
+            if self.server.pi_display:
+                attributes += b" data-pi-display"
             contents = contents.replace(b'<html lang="en">', b'<html lang="en" ' + attributes + b">", 1)
         self.reply(200, media_type, contents)
 
@@ -107,7 +109,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
 
-def make_server(tracker, port, offline=False, receiver=None):
+def make_server(tracker, port, offline=False, receiver=None, pi_display=False):
     def handler(*args):
         args[0].settimeout(4)
         return DashboardHandler(*args)
@@ -116,6 +118,7 @@ def make_server(tracker, port, offline=False, receiver=None):
     server.tracker = tracker
     server.receiver = receiver
     server.offline = offline or receiver is not None or tracker == "192.168.4.1"
+    server.pi_display = pi_display
     return server
 
 
@@ -126,7 +129,7 @@ def main():
     connection.add_argument("--serial", metavar="DEVICE", help="USB serial device of the LoRa base station")
     parser.add_argument("--port", type=int, default=8787, help="Dashboard port on this Pi")
     parser.add_argument("--offline", action="store_true", help="Start with the offline basemap")
-    parser.add_argument("--kiosk", action="store_true", help="Launch full-screen Chromium")
+    parser.add_argument("--kiosk", action="store_true", help="Launch the full-screen touchscreen dashboard")
     options = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", options.tracker):
         parser.error("--tracker takes a hostname or IPv4 address without http:// or a port")
@@ -142,7 +145,9 @@ def main():
         except ImportError:
             parser.error("Install python3-serial to use the LoRa base station")
         receiver = LoraReceiver(options.serial)
-    with (receiver or nullcontext()), make_server(options.tracker, options.port, options.offline, receiver) as server:
+    with (receiver or nullcontext()), make_server(
+        options.tracker, options.port, options.offline, receiver, pi_display=options.kiosk
+    ) as server:
         url = f"http://127.0.0.1:{options.port}/"
         print(f"Dog Tracker is available at {url}", flush=True)
         if options.kiosk:

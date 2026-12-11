@@ -16,6 +16,16 @@ GitHub Actions builds both images in the `heltec-wireless-tracker-v2` workflow a
 
 In USB LoRa mode, the Pi dashboard starts on the Offline map and stores fence presets in its browser. It uses the collar’s GPS uncertainty for local fence alerts. Presets created on the collar’s Wi-Fi dashboard live on the collar. An internet connection on the Pi enables its Street and Satellite layers. A Google Maps key is not required for the bench test.
 
+### Full-screen touchscreen dashboard
+
+Stop any running Dog Tracker server with **Ctrl+C** in its Terminal, then close Chromium windows so the next launch starts in kiosk mode. With the USB base plugged in, run the following from `~/Dog-Tracker`, using the base station's serial path.
+
+```bash
+python3 pi/dashboard.py --serial /dev/ttyACM0 --kiosk
+```
+
+The map fills the screen below a thin toolbar. Tap **Center map** to find the latest fix and **Details** to open connection, GPS and fence controls. Tap **Close details** to give the map the full width again. Use **Alt+F4** to close the dashboard window and **Ctrl+C** in Terminal to stop the server.
+
 ## 1. Prepare the Pi and display
 
 1. Open [Raspberry Pi Imager](https://www.raspberrypi.com/software/). Choose **Raspberry Pi 3**, then **Raspberry Pi OS (64-bit)** with the desktop. The Pi 3 B+ has 1 GB RAM, so start with the regular desktop edition and keep Chromium to a single dashboard tab. Choose the microSD card you intend to erase.

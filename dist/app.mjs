@@ -10,6 +10,28 @@ const directWifi = document.documentElement.hasAttribute('data-direct-wifi');
 const overview = [39, -96];
 const map = leaflet?.map(ui.map, { maxZoom: 22 }).setView(overview, 4);
 const mapNotice = ui['map-notice'];
+if (document.documentElement.hasAttribute('data-pi-display')) {
+  const details = ui['tracker-details'];
+  const toggle = ui['pi-details'];
+  ui.center.textContent = 'Center map';
+  ui['pi-controls'].prepend(ui.center);
+  ui['pi-controls'].hidden = false;
+  details.hidden = true;
+
+  function setDetails(open) {
+    details.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = open ? 'Close details' : 'Details';
+  }
+
+  toggle.addEventListener('click', () => setDetails(details.hidden));
+  details.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      setDetails(false);
+      toggle.focus();
+    }
+  });
+}
 let uncertaintyRings;
 if (map) {
   map.createPane('gps-uncertainty').style.zIndex = '350';

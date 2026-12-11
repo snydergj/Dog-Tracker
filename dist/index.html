@@ -12,7 +12,12 @@
 <body>
   <header>
     <div><p class="subtitle">Heltec Wireless Tracker V2</p><h1>Dog Tracker</h1></div>
-    <span id="source" class="badge" data-active="false">Disconnected</span>
+    <div class="header-controls">
+      <span id="source" class="badge" data-active="false">Disconnected</span>
+      <div id="pi-controls" hidden>
+        <button type="button" id="pi-details" class="secondary" aria-expanded="false" aria-controls="tracker-details">Details</button>
+      </div>
+    </div>
   </header>
   <main>
     <section class="map-panel" aria-label="Tracker map">
@@ -25,7 +30,7 @@
       <p id="map-notice" role="status" hidden></p>
       <p id="fence-overlay" class="fence-status" hidden></p>
     </section>
-    <aside aria-label="Tracker controls and GPS readings">
+    <aside id="tracker-details" aria-label="Tracker controls and GPS readings">
       <section>
         <h2>Connection</h2>
         <p id="connection" role="status">Plug in the tracker with a USB data cable or try the demo.</p>
