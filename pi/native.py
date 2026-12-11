@@ -156,13 +156,19 @@ class Dashboard:
         self.metrics = tk.StringVar(value="Waiting for collar  ·  Sats —  ·  RSSI —  ·  SNR —")
         self.map_note = tk.StringVar(value="Offline grid")
         self.map = TrackerMap(self.map_screen, self.map_note.set)
-        ttk.Label(self.map_screen, textvariable=self.metrics, padding=(9, 3)).place(x=8, y=8)
-        self.fence_notice = ttk.Label(self.map_screen, textvariable=self.fence_message, padding=(8, 4), wraplength=440)
-        self.fence_notice.place(x=8, y=40)
+        status = ttk.Frame(self.map_screen)
+        status.place(x=8, y=8)
+        ttk.Label(status, textvariable=self.metrics, padding=(9, 3)).grid(row=0, sticky="w")
+        self.fence_notice = ttk.Label(status, textvariable=self.fence_message, padding=(8, 4), wraplength=440)
+        command_notice = ttk.Label(status, textvariable=self.command_message, padding=(8, 4), wraplength=440)
+        for row, (label, value) in enumerate(((self.fence_notice, self.fence_message),
+                                              (command_notice, self.command_message)), start=1):
+            label.grid(row=row, sticky="w")
+            self.hide_empty_status(label, value)
+            value.trace_add("write", lambda *_, widget=label, text=value: self.hide_empty_status(widget, text))
         ttk.Label(self.map_screen, textvariable=self.map_note, padding=(5, 2), font=("DejaVu Sans", 8)).place(
             relx=1, x=-8, y=39, anchor="ne"
         )
-        ttk.Label(self.map_screen, textvariable=self.command_message, padding=(8, 4), wraplength=440).place(x=8, y=70)
         toolbar = ttk.Frame(self.map_screen, height=44)
         toolbar.pack(side="bottom", fill="x")
         self.map.pack(expand=True, fill="both")
@@ -180,6 +186,13 @@ class Dashboard:
             ttk.Button(toolbar, text="Vibrate", width=7, command=lambda: self.send_signal("vibrate")),
         )
         toolbar.bind("<Configure>", lambda event: self.layout_map_tools(toolbar, event.width))
+
+    @staticmethod
+    def hide_empty_status(label, text):
+        if not text.get():
+            label.grid_remove()
+        elif not label.winfo_manager():
+            label.grid()
 
     def layout_map_tools(self, toolbar, width):
         if width < 20:
