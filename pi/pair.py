@@ -47,7 +47,7 @@ def main():
                 print("Settings saved. Press RST on this Heltec.")
                 return
             if reply == b"LORA ERROR settings":
-                parser.exit(1, "The Heltec rejected the setting. Pair and reset before selecting LoRa-only mode.\n")
+                parser.exit(1, "The Heltec rejected the setting. Check the device role and firmware version.\n")
     parser.exit(1, "No acknowledgement. Check the firmware, cable and serial device.\n")
 
 

@@ -21,7 +21,6 @@ static_assert(sizeof(Reading) == 26);
 constexpr uint16_t kSchema = 1;
 constexpr uint8_t kHasFix = 1;
 constexpr uint8_t kTrusted = 2;
-constexpr uint8_t kAccuracyPending = 4;
 
 bool begin(bool receiver);
 bool send(const Reading &reading);

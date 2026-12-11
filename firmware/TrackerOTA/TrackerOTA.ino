@@ -436,16 +436,16 @@ void serviceRadio(uint32_t now) {
   if (!radioReady) return;
   static uint32_t sentAt = millis() - 3000;
   if (now - sentAt < 3000) return;
+  // Allow GST to arrive before consuming this location report.
+  if (gpsStatus.estimatingAccuracy(now)) return;
   sentAt = now;
   const bool hasFix = gpsStatus.hasFix(now);
   const bool trusted = gpsStatus.trusted(now);
-  const bool accuracyPending = gpsStatus.estimatingAccuracy(now);
   const Coordinates position = gpsStatus.position();
   const double error = gpsStatus.horizontalErrorMeters(now);
   const trackerRadio::Reading reading{
       trackerRadio::kSchema,
-      static_cast<uint8_t>((hasFix ? trackerRadio::kHasFix : 0) | (trusted ? trackerRadio::kTrusted : 0) |
-                           (accuracyPending ? trackerRadio::kAccuracyPending : 0)),
+      static_cast<uint8_t>((hasFix ? trackerRadio::kHasFix : 0) | (trusted ? trackerRadio::kTrusted : 0)),
       static_cast<int8_t>(constrain(gpsStatus.satellites(now), -1, 127)),
       trusted ? static_cast<int32_t>(lround(position.latitude * 1e7)) : 0,
       trusted ? static_cast<int32_t>(lround(position.longitude * 1e7)) : 0,
