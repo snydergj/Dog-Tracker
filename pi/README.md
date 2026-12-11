@@ -26,6 +26,21 @@ python3 pi/dashboard.py --serial /dev/ttyACM0 --kiosk
 
 The map fills the screen below a thin toolbar. Tap **Center map** to find the latest fix and **Details** to open connection, GPS and fence controls. Tap **Close details** to give the map the full width again. Use **Alt+F4** to close the dashboard window and **Ctrl+C** in Terminal to stop the server.
 
+### Native Python dashboard preview
+
+Stop the browser dashboard with **Ctrl+C** in its Terminal to free the USB port. From `~/Dog-Tracker` on the Pi, install the GUI packages and start the native preview.
+
+```bash
+sudo apt install python3-tk python3-serial python3-pil.imagetk
+python3 pi/native.py --serial /dev/ttyACM0
+```
+
+Use the base station’s actual serial device if it differs. With no `--serial` option, one connected Heltec is selected automatically. Use **Connection** to choose a port or diagnose a missing or busy device.
+
+The map opens on an offline grid. **Show aerial** loads USGS imagery when the Pi has internet. Drag to pan, use **−** or **+** to zoom, and tap **Center** to resume following the collar. **Breadcrumbs off** hides the trail and pauses recording. Turning it back on shows earlier segments and starts a new segment at the next fix. The collar pin stays visible in both modes. Use **Exit** to quit or **Esc** to leave fullscreen.
+
+This preview supports one collar and keeps the trail for the current session. Geofence editing, presets, and alerts are available in the browser dashboard.
+
 ## 1. Prepare the Pi and display
 
 1. Open [Raspberry Pi Imager](https://www.raspberrypi.com/software/). Choose **Raspberry Pi 3**, then **Raspberry Pi OS (64-bit)** with the desktop. The Pi 3 B+ has 1 GB RAM, so start with the regular desktop edition and keep Chromium to a single dashboard tab. Choose the microSD card you intend to erase.

@@ -63,6 +63,7 @@ class LoraReceiver:
     def __init__(self, path):
         self.path = path
         self._packet = None
+        self.error = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._read, daemon=True)
 
@@ -84,6 +85,7 @@ class LoraReceiver:
         while not self._stop.is_set():
             try:
                 with open_serial(self.path) as port:
+                    self.error = None
                     line = bytearray()
                     dropping = False
                     while not self._stop.is_set():
@@ -100,6 +102,7 @@ class LoraReceiver:
                         elif len(line) == MAX_LINE:
                             line.clear()
                             dropping = True
-            except OSError:
+            except OSError as error:
+                self.error = str(error)
                 self._packet = None
                 self._stop.wait(1)
