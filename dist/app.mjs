@@ -203,6 +203,7 @@ function readFence() {
 
 function validFenceBook(book) {
   return book && Number.isInteger(book.revision) && book.revision >= 0 && Number.isInteger(book.active) &&
+    (book.collarBeeps === undefined || typeof book.collarBeeps === 'boolean') &&
     Array.isArray(book.presets) && book.presets.length <= 6 && book.active >= -1 && book.active < book.presets.length &&
     book.presets.every(preset => preset && typeof preset.name === 'string' && preset.name.trim() && preset.name.length <= 30 &&
       ['inside', 'outside'].includes(preset.mode) && (preset.shape === 'circle' ? validCircle(preset.center, preset.radiusFeet) :
@@ -369,6 +370,11 @@ function renderFence() {
   ui['cancel-fence'].disabled = savingFences;
   ui['remove-fence'].disabled = savingFences;
   ui['import-fences'].disabled = !loadedFences || savingFences || drawing;
+  const collarBeeps = ui['collar-fence-beeps'];
+  collarBeeps.hidden = !sharedFences || drawing;
+  collarBeeps.disabled = !loadedFences || savingFences || (!fence && !fenceBook.collarBeeps);
+  collarBeeps.setAttribute('aria-pressed', String(fenceBook.collarBeeps === true));
+  collarBeeps.textContent = fenceBook.collarBeeps ? 'Collar beeps on' : 'Collar beeps off';
   for (const key of ['show-fence', 'remove-fence']) ui[key].hidden = drawing || !fence || !map;
   ui.map.dataset.drawing = drawing;
   fenceLayer?.remove();
@@ -480,6 +486,8 @@ ui['save-fence'].addEventListener('click', async () => {
   if (await saveFenceBook({ ...fenceBook, presets, active })) finishFenceEdit();
 });
 ui['fence-preset'].addEventListener('change', () => saveFenceBook({ ...fenceBook, active: Number(ui['fence-preset'].value) }));
+ui['collar-fence-beeps'].addEventListener('click', () =>
+  saveFenceBook({ ...fenceBook, collarBeeps: !fenceBook.collarBeeps }));
 ui['show-fence'].addEventListener('click', () => map.fitBounds(fenceLayer.getBounds(), { padding: [24, 24], maxZoom: 22 }));
 ui['remove-fence'].addEventListener('click', () => {
   const presets = fenceBook.presets.filter((_, index) => index !== fenceBook.active);

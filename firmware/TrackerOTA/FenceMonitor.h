@@ -10,9 +10,11 @@ class FenceMonitor {
   unsigned count = 0;
   double radiusFeet = 0;
   bool keepOut = false;
+  bool beepOnFence = false;
 
   void reset();
   FenceLight update(const GpsStatus &gps, uint32_t now);
+  unsigned alertLevel() const { return alertLevel_; }
 
  private:
   uint32_t sampleId_ = 0;
@@ -20,4 +22,6 @@ class FenceMonitor {
   uint32_t outsideAt_ = 0;
   unsigned outsideCount_ = 0;
   FenceLight light_ = FenceLight::Neutral;
+  unsigned announced_ = 0;
+  unsigned alertLevel_ = 0;
 };

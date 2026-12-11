@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <RadioLib.h>
 #include <SPI.h>
+#include <atomic>
 #include <esp_timer.h>
 #include <mbedtls/gcm.h>
 
@@ -17,8 +18,11 @@ constexpr int kReset = 12;
 constexpr int kBusy = 13;
 constexpr int kBeeperPin = 17;
 constexpr int kMotorPin = 6;
-constexpr unsigned kBeepPulses = 3;
-constexpr uint64_t kBeepStepUs = 100000;
+constexpr unsigned kBeepsPerGroup = 3;
+constexpr unsigned kBeepGroups = 4;
+constexpr uint64_t kNormalBeepUs = 100000;
+constexpr uint64_t kFastBeepUs = 60000;
+constexpr uint64_t kBeepGroupGapUs = 240000;
 constexpr size_t kKeyBytes = 32;
 constexpr size_t kNonceBytes = 12;
 constexpr size_t kTagBytes = 16;
@@ -42,6 +46,8 @@ uint32_t readingAt;
 uint8_t outputs;
 esp_timer_handle_t beeperTimer;
 unsigned beeperEdges;
+uint64_t beeperStepUs;
+std::atomic<bool> beeperRunning{false};
 esp_timer_handle_t motorTimer;
 constexpr uint16_t kCommand = 2;
 constexpr uint16_t kReply = 3;
@@ -148,16 +154,28 @@ bool initOutput(int pin, esp_timer_handle_t &timer, esp_timer_cb_t callback, con
 
 void stepBeeper(void *) {
   ++beeperEdges;
-  digitalWrite(kBeeperPin, beeperEdges % 2 ? LOW : HIGH);
-  if (beeperEdges == 2 * kBeepPulses - 1) esp_timer_stop(beeperTimer);
+  constexpr unsigned edgesPerGroup = 2 * kBeepsPerGroup;
+  const bool low = beeperEdges % 2 != 0;
+  digitalWrite(kBeeperPin, low ? LOW : HIGH);
+  if (beeperEdges == edgesPerGroup * kBeepGroups - 1) {
+    beeperRunning = false;
+    return;
+  }
+  const bool groupGap = beeperEdges % edgesPerGroup == edgesPerGroup - 1;
+  if (esp_timer_start_once(beeperTimer, groupGap ? kBeepGroupGapUs : beeperStepUs) != ESP_OK) {
+    digitalWrite(kBeeperPin, LOW);
+    beeperRunning = false;
+  }
 }
 
-bool startBeeper() {
-  if (esp_timer_is_active(beeperTimer)) return false;
+bool startBeeper(bool fast = false) {
+  if (beeperRunning.exchange(true)) return false;
   beeperEdges = 0;
+  beeperStepUs = fast ? kFastBeepUs : kNormalBeepUs;
   digitalWrite(kBeeperPin, HIGH);
-  if (esp_timer_start_periodic(beeperTimer, kBeepStepUs) == ESP_OK) return true;
+  if (esp_timer_start_once(beeperTimer, beeperStepUs) == ESP_OK) return true;
   digitalWrite(kBeeperPin, LOW);
+  beeperRunning = false;
   return false;
 }
 
@@ -210,6 +228,10 @@ bool begin(bool receiver) {
 }
 
 bool send(const Reading &reading) { return transmitFrame(&reading); }
+
+void beepForFence() {
+  if (outputs & 1) startBeeper();
+}
 
 bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr) {
   if (!configured) return false;
@@ -280,13 +302,15 @@ void serviceSignals(bool receiver) {
   peerId = peer;
   highestNonce = nonce;
   static uint32_t lastOutput;
+  // Keep the original action in the reply so the base can match it.
+  const uint8_t output = command.action == 2 && !(outputs & 2) ? 1 : command.action;
   command.result = 0;
-  if (!(outputs & command.action)) command.result = 1;
+  if (!(outputs & output)) command.result = 1;
   else if (lastOutput && now - lastOutput < 4000) command.result = 2;
   else {
     lastOutput = now;
-    if (command.action == 1) {
-      if (!startBeeper()) command.result = 2;
+    if (output == 1) {
+      if (!startBeeper(command.action == 2)) command.result = 2;
     } else if (esp_timer_start_once(motorTimer, 250000) == ESP_OK) {
       digitalWrite(kMotorPin, HIGH);
     } else command.result = 2;

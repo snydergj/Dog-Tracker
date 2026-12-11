@@ -5,6 +5,7 @@
 namespace {
 constexpr double kRadians = 0.017453292519943295;
 constexpr double kEarthRadiusFeet = 6371008.8 / 0.3048;
+constexpr double kApproachFeet[] = {20, 10, 5, 0};
 
 double circleBoundaryFeet(Coordinates point, Coordinates center, double radius) {
   const double north = sin((point.latitude - center.latitude) * kRadians / 2);
@@ -37,14 +38,17 @@ double polygonBoundaryFeet(Coordinates point, const Coordinates *points, unsigne
 }
 
 void FenceMonitor::reset() {
-  sampleId_ = outsideAt_ = outsideCount_ = 0;
+  sampleId_ = outsideAt_ = outsideCount_ = announced_ = alertLevel_ = 0;
   marginFeet_ = 0;
   light_ = FenceLight::Neutral;
 }
 
 FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
+  alertLevel_ = 0;
   if ((radiusFeet == 0 && count < 3) || !gps.trusted(now)) {
-    reset();
+    sampleId_ = outsideAt_ = outsideCount_ = 0;
+    marginFeet_ = 0;
+    light_ = FenceLight::Neutral;
     return light_;
   }
   if (gps.estimatingAccuracy(now)) return light_;
@@ -56,13 +60,21 @@ FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
   const Coordinates point = gps.position();
   const double boundary = radiusFeet > 0 ? circleBoundaryFeet(point, points[0], radiusFeet) : polygonBoundaryFeet(point, points, count);
   const double clearance = keepOut ? boundary : -boundary;
+  unsigned level = 0;
   if (clearance >= -margin) {
     outsideCount_ = 0;
     light_ = clearance - margin <= 20 ? FenceLight::Near : FenceLight::Inside;
+    if (clearance > margin) {
+      const double safeClearance = clearance - margin;
+      while (announced_ && safeClearance > kApproachFeet[announced_ - 1] + 3) --announced_;
+      while (level < 3 && safeClearance <= kApproachFeet[level]) ++level;
+    }
   } else {
     if (!outsideCount_) outsideAt_ = now;
     if ((newSample || !outsideCount_) && outsideCount_ < 3) ++outsideCount_;
     light_ = outsideCount_ >= 3 && now - outsideAt_ >= 3000 ? FenceLight::Outside : FenceLight::Near;
+    if (light_ == FenceLight::Outside) level = 4;
   }
+  if (level > announced_) alertLevel_ = announced_ = level;
   return light_;
 }

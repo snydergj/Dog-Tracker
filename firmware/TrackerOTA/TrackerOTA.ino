@@ -152,12 +152,14 @@ bool readFenceDocument(const cJSON *document, FenceMonitor &monitor, uint32_t &r
   const cJSON *rev = cJSON_GetObjectItemCaseSensitive(document, "revision");
   const cJSON *active = cJSON_GetObjectItemCaseSensitive(document, "active");
   const cJSON *presets = cJSON_GetObjectItemCaseSensitive(document, "presets");
+  const cJSON *beeps = cJSON_GetObjectItemCaseSensitive(document, "collarBeeps");
   if (!cJSON_IsNumber(rev) || rev->valuedouble < 0 || rev->valuedouble > 1000000000 ||
       rev->valueint != rev->valuedouble || !cJSON_IsNumber(active) || active->valueint != active->valuedouble ||
-      !cJSON_IsArray(presets)) return false;
+      !cJSON_IsArray(presets) || (beeps && !cJSON_IsBool(beeps))) return false;
   const int count = cJSON_GetArraySize(presets);
   if (count > 6 || active->valueint < -1 || active->valueint >= count) return false;
   revision = rev->valueint;
+  monitor.beepOnFence = cJSON_IsTrue(beeps);
   for (int i = 0; i < count; ++i) {
     const cJSON *preset = cJSON_GetArrayItem(presets, i);
     const cJSON *name = cJSON_GetObjectItemCaseSensitive(preset, "name");
@@ -565,6 +567,7 @@ void loop() {
   }
   if (count) Serial.write(output, count);
   fenceLight = fenceMonitor.update(gpsStatus, now);
+  if (fenceMonitor.beepOnFence && fenceMonitor.alertLevel()) trackerRadio::beepForFence();
   serviceBattery(now);
   serviceNetwork();
   serviceRadio(now);

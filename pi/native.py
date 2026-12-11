@@ -89,6 +89,7 @@ class Dashboard:
         except (OSError, ValueError) as error:
             self.fence_load_error = f"Could not read fences: {error}"
         self.alerts_enabled = False
+        self.collar_alerts_enabled = False
         self.audio_player = shutil.which("aplay")
         self.drawing = None
         self.picker = None
@@ -251,6 +252,8 @@ class Dashboard:
             button.grid(row=5 + index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
             if label == "Alerts off":
                 self.alert_button = button
+        self.collar_alert_button = ttk.Button(panel, text="Collar beeps off", command=self.toggle_collar_alerts)
+        self.collar_alert_button.grid(row=8, column=0, columnspan=2, sticky="ew", padx=2, pady=2)
         self.refresh_fence_choice()
         self.fence_radius.trace_add("write", lambda *_: self.update_draft())
 
@@ -433,6 +436,10 @@ class Dashboard:
             self.command_message.set("Collar command unavailable · check Connection")
         else:
             self.command_message.set("Waiting for collar confirmation")
+
+    def toggle_collar_alerts(self):
+        self.collar_alerts_enabled = not self.collar_alerts_enabled
+        self.collar_alert_button.configure(text="Collar beeps on" if self.collar_alerts_enabled else "Collar beeps off")
 
     def build_connection_screen(self):
         screen = self.connection_screen
@@ -657,6 +664,8 @@ class Dashboard:
             self.fence_message.set(f"{fence['name']} · {rule} · {status}{extra}")
             self.fence_notice.configure(foreground="#ff9a8a" if priority == 5 else "#ffda91" if priority else "#dfebf6")
             level = max(item[1] for item in results)
+            if level and self.collar_alerts_enabled and self.receiver:
+                self.receiver.signal("beep")
             if level and self.alerts_enabled:
                 if self.audio_player:
                     threading.Thread(target=play_alert, args=(self.audio_player, level), daemon=True).start()
