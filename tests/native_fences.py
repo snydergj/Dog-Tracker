@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pi"))
@@ -67,11 +68,14 @@ class NativeFencesTest(unittest.TestCase):
         identifier = receiver._command[0]
         receiver._read_command_result(f"LORA RESULT {identifier + 1} OK".encode())
         self.assertEqual(receiver.command_status(), "Queued")
+        writes = []
+        receiver._write_command(SimpleNamespace(write=writes.append))
+        self.assertEqual(writes, [f"\nLORA SIGNAL BEEP {identifier}\n".encode()])
         receiver._command = (identifier, "beep", time.monotonic() - 8, "Sent to base")
         self.assertEqual(receiver.command_status(), "No command response from USB base")
         receiver._read_command_result(f"LORA RESULT {identifier} EXPIRED".encode())
         self.assertEqual(receiver.command_status(), "Base received command · no collar reply")
-        receiver._read_command_result(f"LORA RESULT {identifier} DISABLED".encode())
+        receiver._read_command_result(f'{{"protocol":1,LORA RESULT {identifier} DISABLED'.encode())
         self.assertEqual(receiver.command_status(), "Collar output is disabled")
 
     def test_center_reports_the_saved_rule(self):

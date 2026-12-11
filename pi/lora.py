@@ -108,17 +108,18 @@ class LoraReceiver:
             if self._command:
                 identifier, action, started, status = self._command
                 if status == "Queued" and time.monotonic() - started < 4:
-                    port.write(f"LORA SIGNAL {action.upper()} {identifier}\n".encode("ascii"))
+                    port.write(f"\nLORA SIGNAL {action.upper()} {identifier}\n".encode("ascii"))
                     self._command = (identifier, action, started, "Sent to base")
 
     def _read_command_result(self, line):
-        parts = line.split()
-        if len(parts) != 4 or parts[:2] != [b"LORA", b"RESULT"] or not parts[2].isdigit():
+        _, marker, result = line.rpartition(b"LORA RESULT ")
+        parts = result.split()
+        if not marker or len(parts) != 2 or not parts[0].isdigit():
             return
         status = {b"OK": "Collar confirmed output", b"DISABLED": "Collar output is disabled",
-                  b"BUSY": "Collar is busy", b"EXPIRED": "Base received command · no collar reply"}.get(parts[3])
+                  b"BUSY": "Collar is busy", b"EXPIRED": "Base received command · no collar reply"}.get(parts[1])
         with self._commands:
-            if status and self._command and int(parts[2]) == self._command[0]:
+            if status and self._command and int(parts[0]) == self._command[0]:
                 self._command = (*self._command[:3], status)
 
     def _read(self):
@@ -139,7 +140,7 @@ class LoraReceiver:
                             packet = parse_packet(line)
                             if packet is not None:
                                 self._packet = (time.monotonic(), packet)
-                            elif line.startswith(b"LORA RESULT "):
+                            else:
                                 self._read_command_result(line)
                             line.clear()
                         elif len(line) == MAX_LINE:
