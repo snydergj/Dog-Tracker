@@ -150,12 +150,12 @@ class Dashboard:
             relx=1, x=-8, y=39, anchor="ne"
         )
         ttk.Label(self.map_screen, textvariable=self.command_message, padding=(8, 4), wraplength=440).place(x=8, y=70)
-        toolbar = ttk.Frame(self.map_screen, padding=(4, 2))
+        toolbar = ttk.Frame(self.map_screen, height=44)
         toolbar.pack(side="bottom", fill="x")
         self.map.pack(expand=True, fill="both")
         self.center_button = ttk.Button(toolbar, text="Center", width=6, command=self.map.center_on_collar, state="disabled")
         self.trail_button = ttk.Button(toolbar, text="Trail on", width=8, command=self.toggle_trail, style="Active.TButton")
-        self.layer_button = ttk.Button(toolbar, text="Aerial", width=6, command=self.toggle_layer)
+        self.layer_button = ttk.Button(toolbar, text="Satellite", width=9, command=self.toggle_layer)
         self.map_tools = (
             self.center_button,
             ttk.Button(toolbar, text="−", width=3, command=lambda: self.map.change_zoom(-1)),
@@ -166,12 +166,9 @@ class Dashboard:
             ttk.Button(toolbar, text="Beep", width=5, command=lambda: self.send_signal("beep")),
             ttk.Button(toolbar, text="Vibrate", width=7, command=lambda: self.send_signal("vibrate")),
         )
-        self.tool_rows = []
-        self.tool_layout = None
-        toolbar.bind("<Configure>", self.layout_map_tools)
+        toolbar.bind("<Configure>", lambda event: self.layout_map_tools(toolbar, event.width))
 
-    def layout_map_tools(self, event):
-        width = event.width
+    def layout_map_tools(self, toolbar, width):
         if width < 20:
             return
         rows = [[]]
@@ -183,20 +180,20 @@ class Dashboard:
                 used = 0
             rows[-1].append(button)
             used += needed
-        layout = tuple(map(len, rows))
-        if layout == self.tool_layout:
-            return
-        self.tool_layout = layout
-        for button in self.map_tools:
-            button.pack_forget()
-        for frame in self.tool_rows:
-            frame.pack_forget()
-        while len(self.tool_rows) < len(rows):
-            self.tool_rows.append(ttk.Frame(event.widget))
-        for frame, buttons in zip(self.tool_rows, rows):
-            frame.pack()
-            for button in buttons:
-                button.pack(in_=frame, side="left", padx=2, pady=2)
+        # Place buttons in their own parent. Packing into sibling rows can obscure
+        # the controls on the Pi even when Tk reports them as mapped.
+        top = 3
+        for row in rows:
+            height = max(button.winfo_reqheight() for button in row)
+            row_width = sum(button.winfo_reqwidth() + 4 for button in row)
+            x = max(4, (width - row_width) // 2)
+            for button in row:
+                button_width = button.winfo_reqwidth()
+                button.place(x=x + 2, y=top, width=button_width, height=height, bordermode="ignore")
+                x += button_width + 4
+            top += height + 4
+        if int(toolbar.cget("height")) != top:
+            toolbar.configure(height=top)
 
     def build_fence_editor(self):
         self.fence_panel = panel = ttk.Frame(self.map_screen, padding=8)
@@ -506,7 +503,7 @@ class Dashboard:
         except ImportError:
             self.map_note.set("Install python3-pil.imagetk for aerial imagery")
             return
-        self.layer_button.configure(text="Grid" if self.map.mode == "Aerial" else "Aerial")
+        self.layer_button.configure(text="Grid" if self.map.mode == "Aerial" else "Satellite")
 
     def tick(self):
         packet = self.receiver.status() if self.receiver else None
