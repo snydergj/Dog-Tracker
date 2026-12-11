@@ -39,7 +39,13 @@ Use the base station’s actual serial device if it differs. With no `--serial` 
 
 The map opens on an offline grid. **Show aerial** loads USGS imagery when the Pi has internet. Drag to pan, use **−** or **+** to zoom, and tap **Center** to resume following the collar. **Breadcrumbs off** hides the trail and pauses recording. Turning it back on shows earlier segments and starts a new segment at the next fix. The collar pin stays visible in both modes. Use **Exit** to quit or **Esc** to leave fullscreen.
 
-This preview supports one collar and keeps the trail for the current session. Geofence editing, presets, and alerts are available in the browser dashboard.
+Tap **Fence** to name a new polygon or circle. Choose **Stay inside** or **Keep out**. Tap the map to add polygon corners or set a circle’s center and enter its radius in feet. Tap **Save** to add it to the preset list. Saving with an existing name replaces that preset. **Fences off** disables the active boundary. Presets are stored on the Pi across restarts. **Alerts on** plays a local Pi sound at the 20, 10, and 5 ft approach thresholds and on a confirmed exit. Allow for GPS uncertainty when testing the thresholds. The app needs three distinct reliable fixes beyond the margin to confirm a crossing. Attach speakers to the Pi or use HDMI audio to hear alerts.
+
+#### Phone screen and manual collar signals
+
+To share the dashboard, run `python3 pi/native.py --serial /dev/ttyACM0 --phone`. Open the current link shown under **Connection → Phone screen** on a phone connected to the same trusted home Wi-Fi. The Pi refreshes the link each time the app starts. The phone displays the live map, trail, fence, and **Beep** and **Vibrate** buttons.
+
+Manual collar signals require the updated collar and base firmware. The two outputs default to off. After confirming the components and installing suitable 3.3 V logic-compatible drivers, connect the collar by USB and use `python3 pi/pair.py /dev/ttyACM0 --outputs buzzer` to enable the passive buzzer, `--outputs motor` for vibration or `--outputs both` for both. Substitute the collar's serial path and press **RST** after the acknowledgement. **GPIO17** provides a 2.4 kHz tone command and **GPIO6** provides the motor enable signal. Use a current-rated supply and driver for the buzzer and a motor driver with flyback protection for a brushed motor. Enable the outputs and test them on the bench first. The app labels an acknowledgement from the collar. Verify the actual sound or vibration during the bench test.
 
 ## 1. Prepare the Pi and display
 

@@ -22,7 +22,9 @@ jobs:
       - name: Test GPS trail movement
         run: node tests/trail.mjs
       - name: Test Pi LoRa input
-        run: python3 -B tests/lora.py
+        run: |
+          python3 -B tests/lora.py
+          python3 -B tests/native_fences.py
       - name: Test GPS display readings
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -I firmware/TrackerOTA \

@@ -1,0 +1,56 @@
+"""Regression tests for saved fence presets and received-fix confirmation."""
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pi"))
+from geofence import FenceMonitor, boundary_feet, load_presets, save_presets, validate
+from lora import LoraReceiver
+
+
+class NativeFencesTest(unittest.TestCase):
+    circle = dict(name="Yard", shape="circle", mode="inside", center=[32, -95], radiusFeet=100)
+
+    def test_preset_roundtrip_and_geometry(self):
+        self.assertTrue(validate(self.circle))
+        self.assertEqual(boundary_feet(self.circle, [32, -95]), -100)
+        points = [[32, -95], [32, -94.999], [32.001, -94.999], [32.001, -95]]
+        polygon = dict(name="Yard", mode="inside", shape="polygon", points=points)
+        self.assertTrue(validate(polygon))
+        self.assertFalse(validate(dict(polygon, points=[points[i] for i in (0, 2, 1, 3)])))
+        self.assertLess(boundary_feet(polygon, [32.0005, -94.9995]), 0)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fences.json"
+            save_presets([self.circle, polygon], 1, path)
+            self.assertEqual(load_presets(path), ([self.circle, polygon], 1))
+
+    def test_three_distinct_fixes_required(self):
+        monitor = FenceMonitor()
+        packet = dict(trusted=True, accuracyPending=False, horizontalErrorM=2,
+                      latitude=32.001, longitude=-95, sample="a")
+        self.assertEqual(monitor.sample(self.circle, packet, 0)[1], 0)
+        self.assertEqual(monitor.sample(self.circle, packet, 2)[1], 0)
+        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="b"), 3)[1], 0)
+        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="c"), 6)[1], 4)
+        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="d"), 9)[1], 0)
+        monitor.sample(self.circle, None, 10)
+        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="e"), 11)[1], 0)
+
+    def test_command_replies_match_requested_id(self):
+        receiver = LoraReceiver("test")
+        self.assertFalse(receiver.signal("beep"))
+        import time
+        receiver._packet = (time.monotonic(), {})
+        self.assertTrue(receiver.signal("beep"))
+        self.assertFalse(receiver.signal("vibrate"))
+        identifier = receiver._command[0]
+        receiver._read_command_result(f"LORA RESULT {identifier + 1} OK".encode())
+        self.assertEqual(receiver.command_status(), "Queued")
+        receiver._read_command_result(f"LORA RESULT {identifier} DISABLED".encode())
+        self.assertEqual(receiver.command_status(), "Collar output is disabled")
+
+
+if __name__ == "__main__":
+    unittest.main()

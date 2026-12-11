@@ -27,5 +27,6 @@ void loop() {
              static_cast<unsigned>(reading.batteryMv), rssi, snr);
     Serial.print(line);
   }
+  trackerRadio::serviceSignals(true);
   delay(2);
 }

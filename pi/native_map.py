@@ -21,6 +21,10 @@ def project(latitude, longitude):
     return ((longitude + 180) / 360) % 1, (1 - math.asinh(math.tan(latitude)) / math.pi) / 2
 
 
+def unproject(x, y):
+    return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * max(0, min(1, y)))))), (x % 1) * 360 - 180
+
+
 def wrapped_delta(value, origin):
     return (value - origin + 0.5) % 1 - 0.5
 
@@ -92,7 +96,7 @@ class Imagery:
 
 class TrackerMap(tk.Canvas):
     def __init__(self, parent, on_view_change):
-        super().__init__(parent, background="#e5eee8", highlightthickness=0)
+        super().__init__(parent, background="#141f29", highlightthickness=0)
         self.on_view_change = on_view_change
         self.center = project(39, -96)
         self.zoom = 4
@@ -103,9 +107,13 @@ class TrackerMap(tk.Canvas):
         self.follow = True
         self.mode = "Grid"
         self.imagery = None
+        self.fence = None
+        self.draft = None
+        self.on_pick = None
         self.bind("<Configure>", lambda _: self.redraw())
         self.bind("<ButtonPress-1>", self.start_pan)
         self.bind("<B1-Motion>", self.pan)
+        self.bind("<ButtonRelease-1>", self.pick)
         self.bind("<MouseWheel>", lambda event: self.change_zoom(1 if event.delta > 0 else -1))
         self.bind("<Button-4>", lambda _: self.change_zoom(1))
         self.bind("<Button-5>", lambda _: self.change_zoom(-1))
@@ -152,12 +160,22 @@ class TrackerMap(tk.Canvas):
         if self.drag is None:
             return
         last_x, last_y, center = self.drag
+        if math.hypot(event.x - last_x, event.y - last_y) < 5:
+            return
         scale = TILE_SIZE << self.zoom
         self.center = (center[0] - (event.x - last_x) / scale) % 1, max(
             0, min(1, center[1] - (event.y - last_y) / scale)
         )
         self.follow = False
         self.redraw()
+
+    def pick(self, event):
+        drag, self.drag = self.drag, None
+        if drag is None or self.on_pick is None or math.hypot(event.x - drag[0], event.y - drag[1]) >= 5:
+            return
+        scale = TILE_SIZE << self.zoom
+        self.on_pick(unproject(self.center[0] + (event.x - self.winfo_width() / 2) / scale,
+                               self.center[1] + (event.y - self.winfo_height() / 2) / scale))
 
     def redraw(self):
         width, height = self.winfo_width(), self.winfo_height()
@@ -168,9 +186,9 @@ class TrackerMap(tk.Canvas):
         center_x, center_y = self.center
         left, top = center_x * scale - width / 2, center_y * scale - height / 2
         for x in range(-round(left) % 48, width, 48):
-            self.create_line(x, 0, x, height, fill="#c9dbd0")
+            self.create_line(x, 0, x, height, fill="#263743")
         for y in range(-round(top) % 48, height, 48):
-            self.create_line(0, y, width, y, fill="#c9dbd0")
+            self.create_line(0, y, width, y, fill="#263743")
 
         note = "Offline grid"
         if self.mode == "Aerial":
@@ -186,6 +204,25 @@ class TrackerMap(tk.Canvas):
         def screen(point):
             x, y = project(*point)
             return width / 2 + wrapped_delta(x, center_x) * scale, y * scale - top
+
+        fence = self.draft if self.draft is not None else self.fence
+        if fence is not None:
+            color = "#a8fac3" if self.draft is not None else "#78d99e"
+            if fence.get("shape") == "circle" and fence.get("center") is not None:
+                x, y = screen(fence["center"])
+                radius = fence["radiusFeet"] * 0.3048 / meters_per_pixel(project(*fence["center"])[1], self.zoom)
+                self.create_oval(x - radius, y - radius, x + radius, y + radius, outline=color, width=3)
+                if self.draft is not None:
+                    self.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="")
+            elif fence.get("points"):
+                corners = [screen(point) for point in fence["points"]]
+                if len(corners) >= 3:
+                    self.create_polygon(*corners, fill="", outline=color, width=3)
+                elif len(corners) == 2:
+                    self.create_line(*corners, fill=color, width=3)
+                if self.draft is not None:
+                    for x, y in corners:
+                        self.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="")
 
         previous = None
         for point in self.trail:
@@ -203,6 +240,6 @@ class TrackerMap(tk.Canvas):
         order = 10 ** math.floor(math.log10(feet))
         rounded = min((order, 2 * order, 5 * order, 10 * order), key=lambda value: abs(value - feet))
         bar_width = rounded * 0.3048 / resolution
-        self.create_rectangle(8, height - 33, 24 + bar_width, height - 8, fill="white", outline="")
-        self.create_text(16, height - 26, anchor="w", text=f"{rounded:g} ft", fill="#14362c")
-        self.create_line(16, height - 14, 16 + bar_width, height - 14, fill="#14362c", width=2)
+        self.create_rectangle(8, height - 33, 24 + bar_width, height - 8, fill="#182535", outline="")
+        self.create_text(16, height - 26, anchor="w", text=f"{rounded:g} ft", fill="#dce8f0")
+        self.create_line(16, height - 14, 16 + bar_width, height - 14, fill="#dce8f0", width=2)

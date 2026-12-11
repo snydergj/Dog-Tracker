@@ -27,6 +27,7 @@ bool begin(bool receiver);
 bool send(const Reading &reading);
 bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr);
 void serviceUsb(bool receiver);
+void serviceSignals(bool receiver);
 bool loraOnly();
 bool setLoraOnly(bool enabled);
 

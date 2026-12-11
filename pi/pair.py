@@ -17,11 +17,16 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--lora-only", action="store_true", help="Turn off collar Wi-Fi after reset")
     mode.add_argument("--wifi", action="store_true", help="Restore collar Wi-Fi after reset")
+    mode.add_argument("--outputs", choices=("off", "buzzer", "motor", "both"),
+                      help="Enable wired collar driver outputs after reset")
     args = parser.parse_args()
     if args.lora_only:
         command = b"LORA ONLY"
     elif args.wifi:
         command = b"LORA WIFI"
+    elif args.outputs:
+        mask = ("off", "buzzer", "motor", "both").index(args.outputs)
+        command = f"LORA OUTPUTS {mask}".encode("ascii")
     else:
         try:
             with open(os.open(args.key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:

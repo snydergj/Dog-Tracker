@@ -1,0 +1,151 @@
+"""Persistent polygon and circle presets and GPS-aware fence alerts."""
+
+import json
+import math
+import os
+from pathlib import Path
+import time
+
+FENCE_PATH = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "dog-tracker" / "fences.json"
+EARTH_CIRCUMFERENCE = 2 * math.pi * 6371008.8
+FEET_PER_DEGREE = EARTH_CIRCUMFERENCE / (360 * 0.3048)
+
+
+def validate(preset):
+    def point_valid(point):
+        return (isinstance(point, (list, tuple)) and len(point) == 2
+                and all(type(value) in (float, int) for value in point)
+                and -90 <= point[0] <= 90 and -180 <= point[1] <= 180)
+
+    if not isinstance(preset, dict) or preset.get("mode") not in ("inside", "outside"):
+        return False
+    name = preset.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 30:
+        return False
+    if preset.get("shape") == "circle":
+        radius = preset.get("radiusFeet")
+        return type(radius) in (float, int) and 1 <= radius <= 100_000 and point_valid(preset.get("center"))
+    points = preset.get("points")
+    if not isinstance(points, list) or not 3 <= len(points) <= 40 or not all(map(point_valid, points)):
+        return False
+    if len({tuple(point) for point in points}) != len(points):
+        return False
+    if max(p[1] for p in points) - min(p[1] for p in points) >= 180:
+        return False
+    origin = points[0]
+    area = 0
+    for i, (a, b) in enumerate(zip(points, points[1:] + points[:1])):
+        area += orientation(origin, a, b)
+        for j in range(i + 2, len(points)):
+            if i == 0 and j == len(points) - 1:
+                continue
+            if intersects(a, b, points[j], points[(j + 1) % len(points)]):
+                return False
+    return abs(area) > 1e-12
+
+
+def orientation(a, b, p):
+    return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+
+def intersects(a, b, c, d):
+    if any(max(min(a[i], b[i]), min(c[i], d[i])) > min(max(a[i], b[i]), max(c[i], d[i])) for i in (0, 1)):
+        return False
+    return orientation(a, b, c) * orientation(a, b, d) <= 0 and orientation(c, d, a) * orientation(c, d, b) <= 0
+
+
+def load_presets(path=FENCE_PATH):
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], -1
+    if not isinstance(document, dict):
+        raise ValueError("Invalid saved fences")
+    presets, active = document.get("presets"), document.get("active")
+    if not isinstance(presets, list) or len(presets) > 6 or not all(map(validate, presets)):
+        raise ValueError("Invalid saved fences")
+    if type(active) is not int or not -1 <= active < len(presets):
+        raise ValueError("Invalid active fence")
+    return presets, active
+
+
+def save_presets(presets, active, path=FENCE_PATH):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"presets": presets, "active": active}), encoding="utf-8")
+    temporary.replace(path)
+
+
+def boundary_feet(fence, point):
+    latitude, longitude = point
+    if fence.get("shape") == "circle":
+        target = fence["center"]
+        lat = math.radians(target[0] - latitude)
+        lon = math.radians(target[1] - longitude)
+        arc = math.sin(lat / 2) ** 2 + math.cos(math.radians(latitude)) * math.cos(math.radians(target[0])) * math.sin(lon / 2) ** 2
+        return (EARTH_CIRCUMFERENCE / (math.pi * 0.3048)) * math.asin(math.sqrt(min(1, arc))) - fence["radiusFeet"]
+    east_scale = FEET_PER_DEGREE * math.cos(math.radians(latitude))
+    vertices = [(((lon - longitude + 180) % 360 - 180) * east_scale,
+                 (lat - latitude) * FEET_PER_DEGREE) for lat, lon in fence["points"]]
+    inside, nearest = False, math.inf
+    for (x, y), (bx, by) in zip(vertices, vertices[1:] + vertices[:1]):
+        dx, dy = bx - x, by - y
+        length = dx * dx + dy * dy
+        portion = max(0, min(1, -(x * dx + y * dy) / length)) if length else 0
+        nearest = min(nearest, math.hypot(x + portion * dx, y + portion * dy))
+        if (y > 0) != (by > 0) and x - y * dx / dy > 0:
+            inside = not inside
+    return -nearest if inside else nearest
+
+
+class FenceMonitor:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.last_sample = None
+        self.last_at = None
+        self.outside_since = None
+        self.outside_count = 0
+        self.announced = 0
+        self.message = "Waiting for a reliable GPS fix"
+
+    def sample(self, fence, packet, now=None):
+        if not packet or not packet["trusted"] or packet["accuracyPending"]:
+            self.reset()
+            return self.message, 0
+        if self.last_sample == packet["sample"]:
+            return self.message, 0
+        now = time.monotonic() if now is None else now
+        if self.last_at is None or now - self.last_at > 7:
+            self.reset()
+        self.last_sample, self.last_at = packet["sample"], now
+        distance = boundary_feet(fence, (packet["latitude"], packet["longitude"]))
+        if fence["mode"] == "outside":
+            distance = -distance
+        error = packet["horizontalErrorM"]
+        margin = max(5, 2 * error / 0.3048) if error > 0 else 20
+        level = 0
+        thresholds = (20, 10, 5, 0)
+        if distance <= margin:
+            self.outside_since, self.outside_count = None, 0
+        if abs(distance) <= margin:
+            self.message = f"{abs(distance):.1f} ft from boundary · GPS uncertainty overlaps"
+        elif distance > 0:
+            self.outside_since = now if self.outside_since is None else self.outside_since
+            self.outside_count += 1
+            confirmed = self.outside_count >= 3 and now - self.outside_since >= 3
+            self.message = f"{distance:.1f} ft beyond allowed area" + ("" if confirmed else " · Checking crossing")
+            level = 4 if confirmed else 0
+        else:
+            clearance = -distance - margin
+            while self.announced and clearance > thresholds[self.announced - 1] + 3:
+                self.announced -= 1
+            level = sum(clearance <= threshold for threshold in thresholds[:3])
+            self.message = f"{-distance:.1f} ft inside allowed area"
+            if level:
+                self.message += f" · Within {thresholds[level - 1]} ft after GPS margin"
+        if level <= self.announced:
+            return self.message, 0
+        self.announced = level
+        return self.message, level

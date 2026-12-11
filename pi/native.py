@@ -4,11 +4,17 @@ import argparse
 from collections import deque
 import math
 from pathlib import Path
+import shutil
+import struct
+import subprocess
+import threading
 import tkinter as tk
 from tkinter import ttk
 
+from geofence import FenceMonitor, load_presets, save_presets, validate
 from lora import LoraReceiver
 from native_map import EARTH_CIRCUMFERENCE, TrackerMap, wrapped_delta
+from phone import PhoneView
 
 
 def usb_ports():
@@ -24,6 +30,20 @@ def distance_meters(a, b):
     longitude = wrapped_delta(b[1] / 360, a[1] / 360)
     east = longitude * math.cos(math.radians((a[0] + b[0]) / 2))
     return math.hypot(latitude, east) * EARTH_CIRCUMFERENCE
+
+
+def play_alert(player, level):
+    rate = 8000
+    frequency = 900 if level == 4 else 650
+    samples = b"".join(struct.pack("<h", int(1000 * math.sin(2 * math.pi * frequency * index / rate)))
+                       for index in range(1440))
+    if level == 4:
+        samples += b"\0" * 960 + samples
+    try:
+        subprocess.run([player, "-q", "-t", "raw", "-f", "S16_LE", "-r", str(rate), "-c", "1"],
+                       input=samples, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 class Breadcrumbs:
@@ -56,6 +76,21 @@ class Dashboard:
         self.receiver = None
         self.point = None
         self.breadcrumbs = Breadcrumbs()
+        self.fence_monitor = FenceMonitor()
+        self.presets, self.active_fence = [], -1
+        self.fence_load_error = None
+        try:
+            self.presets, self.active_fence = load_presets()
+        except (OSError, ValueError) as error:
+            self.fence_load_error = f"Could not read fences: {error}"
+        self.alerts_enabled = False
+        self.audio_player = shutil.which("aplay")
+        self.drawing = None
+        self.fence_message = tk.StringVar(value=self.fence_load_error or "")
+        self.phone = None
+        self.phone_state = {}
+        self.command_message = tk.StringVar()
+        self.phone_link = tk.StringVar(value="Start with --phone to share the screen on home Wi-Fi.")
         self.tablet = fullscreen
         root.title("Dog Tracker")
         root.geometry("800x480")
@@ -67,11 +102,17 @@ class Dashboard:
 
         style = ttk.Style(root)
         style.theme_use("clam")
-        style.configure("TFrame", background="#f5f8f6")
-        style.configure("TLabel", background="#f5f8f6", foreground="#16382d", font=("DejaVu Sans", 11))
+        style.configure("TFrame", background="#111c27")
+        style.configure("TLabel", background="#111c27", foreground="#dfebf6", font=("DejaVu Sans", 11))
         style.configure("Title.TLabel", font=("DejaVu Sans", 15, "bold"))
-        style.configure("TButton", font=("DejaVu Sans", 11), padding=(9, 10))
-        style.configure("Active.TButton", foreground="#0a422c", background="#bcdfcc")
+        style.configure("TButton", font=("DejaVu Sans", 11), padding=(8, 9), background="#23374a",
+                        foreground="#e7f2fb", bordercolor="#354f64", lightcolor="#23374a", darkcolor="#23374a")
+        style.map("TButton", background=[("active", "#324f68"), ("disabled", "#1a2a38")],
+                  foreground=[("disabled", "#7f98ad")])
+        style.configure("Active.TButton", foreground="#b8f5d9", background="#254839")
+        style.configure("TEntry", foreground="#eef6fc", fieldbackground="#182b3d", insertcolor="#eef6fc")
+        style.configure("TCombobox", foreground="#eef6fc", fieldbackground="#182b3d", background="#29455d")
+        style.map("TCombobox", fieldbackground=[("readonly", "#182b3d")], foreground=[("readonly", "#eef6fc")])
 
         nav = ttk.Frame(root, padding=(8, 4))
         nav.pack(fill="x")
@@ -86,7 +127,9 @@ class Dashboard:
         self.connection_screen = ttk.Frame(root, padding=14)
         self.screen = None
         self.build_map_screen()
+        self.build_fence_editor()
         self.build_connection_screen()
+        self.map.fence = self.selected_fence()
         self.show_map()
         root.after(150, self.tick)
 
@@ -100,9 +143,12 @@ class Dashboard:
         self.map = TrackerMap(self.map_screen, self.map_note.set)
         self.map.pack(expand=True, fill="both")
         ttk.Label(self.map_screen, textvariable=self.metrics, padding=(9, 3)).place(x=8, y=8)
+        self.fence_notice = ttk.Label(self.map_screen, textvariable=self.fence_message, padding=(8, 4), wraplength=440)
+        self.fence_notice.place(x=8, y=40)
         ttk.Label(self.map_screen, textvariable=self.map_note, padding=(5, 2), font=("DejaVu Sans", 8)).place(
             relx=1, x=-8, y=39, anchor="ne"
         )
+        ttk.Label(self.map_screen, textvariable=self.command_message, padding=(8, 4), wraplength=440).place(x=8, y=70)
         bottom = ttk.Frame(self.map_screen, padding=(5, 3))
         bottom.place(relx=0.5, rely=1, y=-8, anchor="s")
         self.center_button = ttk.Button(bottom, text="Center", command=self.map.center_on_collar, state="disabled")
@@ -115,6 +161,144 @@ class Dashboard:
         self.trail_button.pack(side="left", padx=2)
         self.layer_button = ttk.Button(bottom, text="Show aerial", command=self.toggle_layer)
         self.layer_button.pack(side="left", padx=2)
+        ttk.Button(bottom, text="Fence", command=self.toggle_fence_editor).pack(side="left", padx=2)
+        ttk.Button(bottom, text="Beep", command=lambda: self.send_signal("beep")).pack(side="left", padx=2)
+        ttk.Button(bottom, text="Vibrate", command=lambda: self.send_signal("vibrate")).pack(side="left", padx=2)
+
+    def build_fence_editor(self):
+        self.fence_panel = panel = ttk.Frame(self.map_screen, padding=8)
+        self.fence_choice = ttk.Combobox(panel, state="readonly", width=19)
+        self.fence_choice.grid(row=0, column=0, columnspan=2, sticky="ew", pady=3)
+        self.fence_choice.bind("<<ComboboxSelected>>", self.choose_fence)
+        self.fence_name = tk.StringVar()
+        self.fence_radius = tk.StringVar(value="100")
+        self.keep_out = tk.BooleanVar(value=False)
+        fields = (("Name", ttk.Entry(panel, textvariable=self.fence_name, width=14)),
+                  ("Radius (ft)", ttk.Entry(panel, textvariable=self.fence_radius, width=14)))
+        for row, (label, field) in enumerate(fields, 1):
+            ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w")
+            field.grid(row=row, column=1, sticky="ew", pady=3)
+        self.rule_button = ttk.Button(panel, text="Stay inside", command=self.toggle_rule)
+        self.rule_button.grid(row=3, column=0, columnspan=2, sticky="ew")
+        buttons = (("Polygon", lambda: self.start_drawing("polygon")), ("Circle", lambda: self.start_drawing("circle")),
+                   ("Undo point", self.undo_point), ("Save", self.save_fence), ("Cancel edit", self.cancel_edit),
+                   ("Alerts off", self.toggle_alerts))
+        for index, (label, action) in enumerate(buttons):
+            button = ttk.Button(panel, text=label, command=action)
+            button.grid(row=4 + index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
+            if label == "Alerts off":
+                self.alert_button = button
+        self.refresh_fence_choice()
+        self.fence_radius.trace_add("write", lambda *_: self.update_draft())
+
+    def selected_fence(self):
+        return self.presets[self.active_fence] if self.active_fence >= 0 else None
+
+    def refresh_fence_choice(self):
+        self.fence_choice["values"] = ("Fences off", *[f"{i + 1} • {fence['name']}" for i, fence in enumerate(self.presets)])
+        self.fence_choice.current(self.active_fence + 1)
+
+    def toggle_fence_editor(self):
+        if self.fence_panel.winfo_manager():
+            self.fence_panel.place_forget()
+        else:
+            self.fence_panel.place(relx=1, x=-8, y=64, anchor="ne")
+
+    def choose_fence(self, _):
+        self.persist_fences(self.presets, self.fence_choice.current() - 1)
+
+    def persist_fences(self, presets, active):
+        try:
+            save_presets(presets, active)
+        except OSError as error:
+            self.fence_message.set(f"Could not save fence: {error}")
+            self.refresh_fence_choice()
+            return False
+        self.presets, self.active_fence = presets, active
+        self.map.fence = self.selected_fence()
+        self.fence_monitor.reset()
+        self.refresh_fence_choice()
+        self.cancel_edit()
+        return True
+
+    def toggle_rule(self):
+        self.keep_out.set(not self.keep_out.get())
+        self.rule_button.configure(text="Keep out" if self.keep_out.get() else "Stay inside")
+
+    def start_drawing(self, shape):
+        self.drawing = {"shape": shape, "points": []}
+        self.map.follow = False
+        self.map.on_pick = self.add_point
+        self.fence_message.set("Tap the map to place the center" if shape == "circle" else "Tap the map to set the corners")
+        self.update_draft()
+
+    def add_point(self, point):
+        points = self.drawing["points"]
+        if self.drawing["shape"] == "circle":
+            points[:] = [point]
+        elif len(points) < 40:
+            points.append(point)
+        self.update_draft()
+
+    def undo_point(self):
+        if self.drawing and self.drawing["points"]:
+            self.drawing["points"].pop()
+            self.update_draft()
+
+    def draft_fence(self):
+        if self.drawing is None:
+            return None
+        points = self.drawing["points"]
+        fence = {"shape": self.drawing["shape"], "name": self.fence_name.get().strip(),
+                 "mode": "outside" if self.keep_out.get() else "inside"}
+        if fence["shape"] == "circle":
+            try:
+                radius = float(self.fence_radius.get())
+            except ValueError:
+                radius = 0
+            fence.update(center=points[0] if points else None, radiusFeet=radius)
+        else:
+            fence["points"] = points[:]
+        return fence
+
+    def update_draft(self):
+        self.map.draft = self.draft_fence()
+        if self.map.draft and self.map.draft["shape"] == "circle" and not 1 <= self.map.draft["radiusFeet"] <= 100000:
+            self.map.draft = None
+        self.map.redraw()
+
+    def save_fence(self):
+        fence = self.draft_fence()
+        if not validate(fence):
+            self.fence_message.set("Enter a name and draw a valid polygon or circle")
+            return
+        presets = self.presets[:]
+        index = next((i for i, item in enumerate(presets) if item["name"].casefold() == fence["name"].casefold()),
+                     len(presets))
+        if index == len(presets) and len(presets) >= 6:
+            self.fence_message.set("Six presets saved. Use an existing name to replace one.")
+            return
+        presets[index:index + 1] = [fence]
+        if self.persist_fences(presets, index):
+            self.fence_panel.place_forget()
+
+    def cancel_edit(self):
+        self.drawing = self.map.draft = self.map.on_pick = None
+        self.fence_notice.configure(foreground="#dfebf6")
+        fence = self.selected_fence()
+        self.fence_message.set(fence["name"] if fence else "")
+        self.map.redraw()
+
+    def toggle_alerts(self):
+        self.alerts_enabled = not self.alerts_enabled
+        self.fence_monitor.reset()
+        self.alert_button.configure(text="Alerts on" if self.alerts_enabled else "Alerts off")
+
+    def send_signal(self, action):
+        if self.receiver is None or not self.receiver.signal(action):
+            self.command_message.set("Collar command unavailable · check Connection")
+        else:
+            self.command_message.set("Waiting for collar confirmation")
 
     def build_connection_screen(self):
         screen = self.connection_screen
@@ -131,6 +315,28 @@ class Dashboard:
             ttk.Button(controls, text=text, command=command).pack(side="left", padx=(0, 5))
         ttk.Label(screen, textvariable=self.connection_status, wraplength=480).pack(anchor="w", pady=(12, 6))
         ttk.Label(screen, textvariable=self.device_details, wraplength=480).pack(anchor="w")
+        ttk.Label(screen, text="Phone screen", style="Title.TLabel").pack(anchor="w", pady=(10, 4))
+        link = ttk.Entry(screen, textvariable=self.phone_link, state="readonly")
+        link.pack(fill="x")
+        ttk.Button(screen, text="Copy phone link", command=self.copy_phone_link).pack(anchor="w", pady=4)
+
+    def copy_phone_link(self):
+        if self.phone:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.phone.address)
+
+    def start_phone(self, host):
+        try:
+            self.phone = PhoneView(host, lambda: self.phone_state, self.phone_signal)
+        except (OSError, ValueError) as error:
+            self.phone_link.set(f"Phone screen unavailable: {error}")
+        else:
+            self.phone_link.set(self.phone.address)
+            print(f"Phone screen at {self.phone.address}", flush=True)
+
+    def phone_signal(self, action):
+        receiver = self.receiver
+        return receiver is not None and receiver.signal(action)
 
     def show_map(self):
         self.show(self.map_screen)
@@ -227,13 +433,34 @@ class Dashboard:
                 self.device_details.set(self.receiver.path)
             self.breadcrumbs.pause()
 
+        fence = self.selected_fence()
+        if fence is not None and self.drawing is None:
+            status, level = self.fence_monitor.sample(fence, packet)
+            self.fence_message.set(f"{fence['name']} · {status}")
+            tint = "#ff9a8a" if self.fence_monitor.announced == 4 else "#ffda91" if self.fence_monitor.announced else "#dfebf6"
+            self.fence_notice.configure(foreground=tint)
+            if level and self.alerts_enabled:
+                if self.audio_player:
+                    threading.Thread(target=play_alert, args=(self.audio_player, level), daemon=True).start()
+                else:
+                    self.root.bell()
+        command = self.receiver.command_status() if self.receiver else ""
+        if command:
+            self.command_message.set(command)
+        fresh = packet is not None and packet["trusted"]
+        trail = self.breadcrumbs.points if self.breadcrumbs.enabled else ()
         self.center_button.configure(state="normal" if self.point else "disabled")
         if self.screen is self.map_screen:
-            self.map.set_collar(self.point, packet is not None and packet["trusted"],
-                                self.breadcrumbs.points if self.breadcrumbs.enabled else ())
+            self.map.set_collar(self.point, fresh, trail)
+        if self.phone:
+            self.phone_state = dict(link=packet is not None, point=self.point, fresh=fresh, trail=list(trail),
+                                    metrics=self.metrics.get(), fence=fence, fenceStatus=self.fence_message.get(),
+                                    command=command)
         self.root.after(350, self.tick)
 
     def close(self):
+        if self.phone:
+            self.phone.close()
         self.disconnect()
         self.map.close()
         self.root.destroy()
@@ -243,9 +470,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", metavar="DEVICE", help="USB serial device of the base station")
     parser.add_argument("--windowed", action="store_true", help="Open in a window")
+    parser.add_argument("--phone", nargs="?", const="auto", metavar="LAN_IP", help="Enable phone access on home Wi-Fi")
     options = parser.parse_args()
     root = tk.Tk()
     app = Dashboard(root, fullscreen=not options.windowed)
+    if options.phone:
+        app.start_phone(options.phone)
     if options.serial:
         app.port.set(options.serial)
         app.connect()

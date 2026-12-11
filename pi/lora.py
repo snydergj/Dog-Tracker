@@ -1,6 +1,7 @@
 """USB receiver for the Dog Tracker LoRa base station."""
 
 import json
+import secrets
 import threading
 import time
 
@@ -64,6 +65,8 @@ class LoraReceiver:
         self.path = path
         self._packet = None
         self.error = None
+        self._commands = threading.Lock()
+        self._command = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._read, daemon=True)
 
@@ -81,6 +84,43 @@ class LoraReceiver:
             return None
         return last[1]
 
+    def signal(self, action):
+        if action not in ("beep", "vibrate") or self.status() is None:
+            return False
+        with self._commands:
+            now = time.monotonic()
+            if self._command and now - self._command[2] < 5:
+                return False
+            self._command = (secrets.randbelow(0xffffff) + 1, action, now, "Queued")
+            return True
+
+    def command_status(self):
+        with self._commands:
+            if self._command is None:
+                return ""
+            _, _, started, status = self._command
+            if status in ("Queued", "Sent to base") and time.monotonic() - started >= 7:
+                return "No confirmation from collar"
+            return status
+
+    def _write_command(self, port):
+        with self._commands:
+            if self._command:
+                identifier, action, started, status = self._command
+                if status == "Queued" and time.monotonic() - started < 4:
+                    port.write(f"LORA SIGNAL {action.upper()} {identifier}\n".encode("ascii"))
+                    self._command = (identifier, action, started, "Sent to base")
+
+    def _read_command_result(self, line):
+        parts = line.split()
+        if len(parts) != 4 or parts[:2] != [b"LORA", b"RESULT"] or not parts[2].isdigit():
+            return
+        status = {b"OK": "Collar confirmed output", b"DISABLED": "Collar output is disabled",
+                  b"BUSY": "Collar is busy", b"EXPIRED": "No confirmation from collar"}.get(parts[3])
+        with self._commands:
+            if status and self._command and int(parts[2]) == self._command[0]:
+                self._command = (*self._command[:3], status)
+
     def _read(self):
         while not self._stop.is_set():
             try:
@@ -89,6 +129,7 @@ class LoraReceiver:
                     line = bytearray()
                     dropping = False
                     while not self._stop.is_set():
+                        self._write_command(port)
                         chunk = port.read_until(b"\n", MAX_LINE - len(line))
                         if dropping:
                             dropping = not chunk.endswith(b"\n")
@@ -98,6 +139,8 @@ class LoraReceiver:
                             packet = parse_packet(line)
                             if packet is not None:
                                 self._packet = (time.monotonic(), packet)
+                            elif line.startswith(b"LORA RESULT "):
+                                self._read_command_result(line)
                             line.clear()
                         elif len(line) == MAX_LINE:
                             line.clear()

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dog Tracker</title>
+  <link rel="stylesheet" href="/leaflet.css">
+  <script defer src="/leaflet.js"></script>
+  <script type="module" src="/remote.mjs"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { display: grid; grid-template-rows: auto 1fr auto; margin: 0; min-height: 100dvh; height: 100dvh; background: #111c27; color: #dfebf6; font: 1rem system-ui, sans-serif; color-scheme: dark; }
+    header, footer { padding: .55rem .7rem; }
+    header { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .8rem; }
+    h1 { font-size: 1.15rem; margin: 0; }
+    #status, #fence, #command { font-size: .85rem; }
+    #fence { margin: .2rem 0 .55rem; color: #a8fac3; }
+    #map { background: #162433; min-height: 0; }
+    footer { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+    button { min-height: 44px; background: #23374a; color: #dfebf6; border: 1px solid #45627b; padding: .45rem .7rem; border-radius: .45rem; font: inherit; }
+    button:disabled { opacity: .55; }
+  </style>
+</head>
+<body>
+  <header><h1>Dog Tracker</h1><span id="status" role="status">Waiting for base station</span></header>
+  <main id="map" aria-label="Collar map"></main>
+  <footer>
+    <button type="button" id="center" disabled>Center</button>
+    <button type="button" id="aerial" aria-pressed="false">Aerial</button>
+    <button type="button" data-command="beep" disabled>Beep</button>
+    <button type="button" data-command="vibrate" disabled>Vibrate</button>
+    <span id="action-status" role="status"></span>
+    <span id="fence"></span>
+  </footer>
+</body>
+</html>

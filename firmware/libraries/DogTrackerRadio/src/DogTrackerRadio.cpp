@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <RadioLib.h>
 #include <SPI.h>
+#include <esp_timer.h>
 #include <mbedtls/gcm.h>
 
 namespace trackerRadio {
@@ -14,6 +15,8 @@ constexpr int kChipSelect = 8;
 constexpr int kIrq = 14;
 constexpr int kReset = 12;
 constexpr int kBusy = 13;
+constexpr int kBeeperPin = 17;
+constexpr int kMotorPin = 6;
 constexpr size_t kKeyBytes = 32;
 constexpr size_t kNonceBytes = 12;
 constexpr size_t kTagBytes = 16;
@@ -27,8 +30,31 @@ bool configured;
 bool listening;
 uint32_t epoch;
 uint32_t sequence;
-uint64_t sender;
+uint64_t localId;
+uint64_t peerId;
 uint64_t highestNonce;
+uint64_t lastSent;
+uint64_t lastReading;
+uint32_t radioAt;
+uint32_t readingAt;
+uint8_t outputs;
+esp_timer_handle_t motorTimer;
+constexpr uint16_t kCommand = 2;
+constexpr uint16_t kReply = 3;
+struct __attribute__((packed)) Signal {
+  uint16_t schema;
+  uint8_t action;
+  uint8_t result;
+  uint32_t identifier;
+  uint64_t readingNonce;
+  uint64_t recipient;
+  uint16_t reserved;
+};
+static_assert(sizeof(Signal) == sizeof(Reading));
+Signal pending{};
+uint32_t queuedAt;
+bool waitingForReply;
+constexpr const char *kResults[] = {"OK", "DISABLED", "BUSY", "EXPIRED"};
 
 void write24(uint8_t *bytes, uint32_t value) {
   for (int i = 2; i >= 0; --i) {
@@ -67,10 +93,63 @@ bool armReceiver() {
   Serial.println("LORA ERROR receive");
   return false;
 }
+
+bool transmitFrame(const void *frame) {
+  if (!configured || sequence == 0xffffff) return false;
+  uint8_t packet[kPacketBytes];
+  for (size_t i = 0; i < 6; ++i) packet[i] = (localId >> ((5 - i) * 8)) & 0xff;
+  write24(packet + 6, epoch);
+  write24(packet + 9, ++sequence);
+  if (mbedtls_gcm_crypt_and_tag(&cipher, MBEDTLS_GCM_ENCRYPT, sizeof(Reading), packet, kNonceBytes, nullptr, 0,
+                               static_cast<const uint8_t *>(frame), packet + kNonceBytes, kTagBytes,
+                               packet + kNonceBytes + sizeof(Reading))) return false;
+  digitalWrite(kTransmitPath, HIGH);
+  const bool sent = radio.transmit(packet, sizeof(packet)) == RADIOLIB_ERR_NONE;
+  digitalWrite(kTransmitPath, LOW);
+  radioAt = millis();
+  listening = armReceiver();
+  if (sent) lastSent = read48(packet + 6);
+  return sent;
+}
+
+bool readFrame(uint8_t *frame, uint64_t &peer, uint64_t &nonce, float &rssi, float &snr) {
+  if (!listening || !digitalRead(kIrq)) return false;
+  uint8_t packet[kPacketBytes];
+  const size_t length = radio.getPacketLength();
+  const int16_t status = radio.readData(packet, sizeof(packet));
+  rssi = radio.getRSSI();
+  snr = radio.getSNR();
+  listening = armReceiver();
+  if (status != RADIOLIB_ERR_NONE || length != sizeof(packet)) return false;
+  peer = read48(packet);
+  nonce = read48(packet + 6);
+  if (!peer || peer == localId || (peerId && peerId != peer) || nonce <= highestNonce) return false;
+  return mbedtls_gcm_auth_decrypt(&cipher, sizeof(Reading), packet, kNonceBytes, nullptr, 0,
+                                 packet + kNonceBytes + sizeof(Reading), kTagBytes,
+                                 packet + kNonceBytes, frame) == 0;
+}
+
+void report(uint32_t identifier, unsigned result) {
+  Serial.printf("LORA RESULT %lu %s\n", static_cast<unsigned long>(identifier), kResults[result]);
+}
+
+void stopMotor(void *) { digitalWrite(kMotorPin, LOW); }
 }
 
 bool begin(bool receiver) {
   if (!prefs.begin("tracker-radio", false)) return false;
+  if (!receiver) {
+    outputs = prefs.getUChar("outputs", 0) & 3;
+    if (outputs & 1) { pinMode(kBeeperPin, OUTPUT); digitalWrite(kBeeperPin, LOW); }
+    if (outputs & 2) {
+      pinMode(kMotorPin, OUTPUT);
+      digitalWrite(kMotorPin, LOW);
+      esp_timer_create_args_t timerArgs{};
+      timerArgs.callback = stopMotor;
+      timerArgs.name = "collar-motor";
+      if (esp_timer_create(&timerArgs, &motorTimer) != ESP_OK) outputs &= ~2;
+    }
+  }
   uint8_t key[kKeyBytes];
   if (prefs.getBytesLength("key") != sizeof(key) || prefs.getBytes("key", key, sizeof(key)) != sizeof(key)) {
     Serial.println("LORA UNPAIRED");
@@ -79,15 +158,14 @@ bool begin(bool receiver) {
   mbedtls_gcm_init(&cipher);
   const int result = mbedtls_gcm_setkey(&cipher, MBEDTLS_CIPHER_ID_AES, key, 256);
   if (result) return false;
-  if (!receiver) {
-    // Reserve a new nonce range in flash before transmitting under the stored key.
-    epoch = prefs.getUInt("epoch") + 1;
-    if (!epoch || epoch > 0xffffff || !prefs.putUInt("epoch", epoch)) {
-      Serial.println("LORA ERROR nonce counter");
-      return false;
-    }
-    sender = ESP.getEfuseMac();
+  // Reserve a new nonce range before sending telemetry, commands, or replies.
+  epoch = prefs.getUInt("epoch") + 1;
+  if (!epoch || epoch > 0xffffff || !prefs.putUInt("epoch", epoch)) {
+    Serial.println("LORA ERROR nonce counter");
+    return false;
   }
+  const uint64_t mac = ESP.getEfuseMac();
+  for (size_t i = 0; i < 6; ++i) localId = (localId << 8) | ((mac >> (i * 8)) & 0xff);
 
   pinMode(kFrontEndPower, OUTPUT);
   pinMode(kFrontEndEnable, OUTPUT);
@@ -110,17 +188,7 @@ bool begin(bool receiver) {
   return true;
 }
 
-bool send(const Reading &reading) {
-  if (!configured || sequence == 0xffffff) return false;
-  uint8_t packet[kPacketBytes];
-  for (size_t i = 0; i < 6; ++i) packet[i] = (sender >> (i * 8)) & 0xff;
-  write24(packet + 6, epoch);
-  write24(packet + 9, ++sequence);
-  if (mbedtls_gcm_crypt_and_tag(&cipher, MBEDTLS_GCM_ENCRYPT, sizeof(reading), packet, kNonceBytes, nullptr, 0,
-                               reinterpret_cast<const uint8_t *>(&reading), packet + kNonceBytes, kTagBytes,
-                               packet + kNonceBytes + sizeof(reading))) return false;
-  return radio.transmit(packet, sizeof(packet)) == RADIOLIB_ERR_NONE;
-}
+bool send(const Reading &reading) { return transmitFrame(&reading); }
 
 bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr) {
   if (!configured) return false;
@@ -132,24 +200,79 @@ bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr) {
     }
     return false;
   }
-  if (!digitalRead(kIrq)) return false;
-  uint8_t packet[kPacketBytes];
-  const size_t length = radio.getPacketLength();
-  const int16_t status = radio.readData(packet, sizeof(packet));
-  rssi = radio.getRSSI();
-  snr = radio.getSNR();
-  listening = armReceiver();
-  if (status != RADIOLIB_ERR_NONE || length != sizeof(packet)) return false;
-  const uint64_t peer = read48(packet);
-  const uint64_t nonce = read48(packet + 6);
-  if ((sender && sender != peer) || nonce <= highestNonce ||
-      mbedtls_gcm_auth_decrypt(&cipher, sizeof(reading), packet, kNonceBytes, nullptr, 0,
-                               packet + kNonceBytes + sizeof(reading), kTagBytes, packet + kNonceBytes,
-                               reinterpret_cast<uint8_t *>(&reading)) || reading.schema != kSchema) return false;
-  sender = peer;
+  uint8_t frame[sizeof(Reading)];
+  uint64_t peer, nonce;
+  if (!readFrame(frame, peer, nonce, rssi, snr)) return false;
+  memcpy(&reading, frame, sizeof(reading));
+  if (reading.schema == kReply && waitingForReply) {
+    Signal reply;
+    memcpy(&reply, frame, sizeof(reply));
+    if (reply.identifier == pending.identifier && reply.action == pending.action && reply.recipient == localId &&
+        reply.readingNonce == pending.readingNonce && reply.result < 3) {
+      highestNonce = nonce;
+      report(reply.identifier, reply.result);
+      pending = {};
+      waitingForReply = false;
+    }
+    return false;
+  }
+  if (reading.schema != kSchema) return false;
+  peerId = peer;
   highestNonce = nonce;
+  lastReading = nonce;
+  readingAt = millis();
   session = nonce >> 24;
   return true;
+}
+
+void serviceSignals(bool receiver) {
+  const uint32_t now = millis();
+  if (!configured) return;
+  if (receiver) {
+    if (!pending.identifier) return;
+    if (now - queuedAt >= 5000 || (waitingForReply && now - radioAt >= 650)) {
+      report(pending.identifier, 3);
+      pending = {};
+      waitingForReply = false;
+    } else if (!waitingForReply && lastReading && now - readingAt >= 55 && now - readingAt < 180) {
+      pending.recipient = peerId;
+      pending.readingNonce = lastReading;
+      transmitFrame(&pending);
+      waitingForReply = true;
+    }
+    return;
+  }
+
+  if (now - radioAt >= 350) {
+    if (listening) radio.standby();
+    listening = false;
+    return;
+  }
+  uint8_t frame[sizeof(Reading)];
+  uint64_t peer, nonce;
+  float rssi, snr;
+  if (!readFrame(frame, peer, nonce, rssi, snr)) return;
+  Signal command;
+  memcpy(&command, frame, sizeof(command));
+  if (command.schema != kCommand || command.recipient != localId || command.readingNonce != lastSent ||
+      !command.identifier || (command.action != 1 && command.action != 2)) return;
+  peerId = peer;
+  highestNonce = nonce;
+  static uint32_t lastOutput;
+  command.result = 0;
+  if (!(outputs & command.action)) command.result = 1;
+  else if (lastOutput && now - lastOutput < 4000) command.result = 2;
+  else {
+    lastOutput = now;
+    if (command.action == 1) tone(kBeeperPin, 2400, 180);
+    else if (esp_timer_start_once(motorTimer, 250000) == ESP_OK) {
+      digitalWrite(kMotorPin, HIGH);
+    } else command.result = 2;
+  }
+  command.schema = kReply;
+  command.recipient = peer;
+  delay(25);  // Give the base time to switch from TX to RX.
+  transmitFrame(&command);
 }
 
 bool loraOnly() { return prefs.getBool("only", false); }
@@ -170,11 +293,27 @@ void serviceUsb(bool receiver) {
     }
     command[length] = 0;
     if (!overflow && !strncmp(command, "LORA ", 5)) {
-      bool saved = false;
-      if (!strncmp(command, "LORA KEY ", 9)) saved = saveKey(command + 9);
-      else if (!receiver && !strcmp(command, "LORA ONLY") && configured) saved = setLoraOnly(true);
-      else if (!receiver && !strcmp(command, "LORA WIFI")) saved = setLoraOnly(false);
-      Serial.println(saved ? "\nLORA SAVED; press RST" : "\nLORA ERROR settings");
+      char action[8], tail;
+      unsigned long identifier;
+      if (receiver && sscanf(command, "LORA SIGNAL %7s %lu %c", action, &identifier, &tail) == 2 &&
+          identifier && identifier <= 0xffffff && (!strcmp(action, "BEEP") || !strcmp(action, "VIBRATE"))) {
+        if (!configured || pending.identifier) report(identifier, 2);
+        else {
+          pending = {};
+          pending.schema = kCommand;
+          pending.action = !strcmp(action, "BEEP") ? 1 : 2;
+          pending.identifier = identifier;
+          queuedAt = millis();
+        }
+      } else {
+        bool saved = false;
+        if (!strncmp(command, "LORA KEY ", 9)) saved = saveKey(command + 9);
+        else if (!receiver && !strcmp(command, "LORA ONLY") && configured) saved = setLoraOnly(true);
+        else if (!receiver && !strcmp(command, "LORA WIFI")) saved = setLoraOnly(false);
+        else if (!receiver && sscanf(command, "LORA OUTPUTS %lu %c", &identifier, &tail) == 1 && identifier <= 3)
+          saved = prefs.putUChar("outputs", identifier) != 0;
+        Serial.println(saved ? "\nLORA SAVED; press RST" : "\nLORA ERROR settings");
+      }
     }
     memset(command, 0, sizeof(command));
     length = 0;

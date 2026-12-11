@@ -568,6 +568,7 @@ void loop() {
   serviceBattery(now);
   serviceNetwork();
   serviceRadio(now);
+  trackerRadio::serviceSignals(false);
   refreshDashboard(now);
   delay(1);
 }
