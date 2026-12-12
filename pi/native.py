@@ -15,6 +15,7 @@ from geofence import FenceMonitor, load_presets, save_presets, validate
 from lora import LoraReceiver
 from native_map import EARTH_CIRCUMFERENCE, TrackerMap, wrapped_delta
 from phone import PhoneView
+from telemetry import TelemetryStrip
 
 
 def usb_ports():
@@ -126,11 +127,13 @@ class Dashboard:
         nav = ttk.Frame(root, padding=(8, 4))
         nav.pack(fill="x")
         ttk.Label(nav, text="Dog Tracker", style="Title.TLabel").pack(side="left", padx=(0, 8))
-        self.map_button = ttk.Button(nav, text="Map", command=self.show_map)
+        self.map_button = ttk.Button(nav, text="Map", width=-5, command=self.show_map)
         self.map_button.pack(side="left", padx=3)
-        self.connection_button = ttk.Button(nav, text="Connection", command=self.show_connection)
+        self.connection_button = ttk.Button(nav, text="Connection", width=-10, command=self.show_connection)
         self.connection_button.pack(side="left", padx=3)
-        ttk.Button(nav, text="Exit", command=self.close).pack(side="right")
+        ttk.Button(nav, text="Exit", width=-5, command=self.close).pack(side="right")
+        self.telemetry = TelemetryStrip(nav, root)
+        self.telemetry.pack(side="left", expand=True, fill="x", padx=3)
 
         self.map_screen = ttk.Frame(root)
         self.connection_screen = ttk.Frame(root, padding=14)
@@ -148,6 +151,8 @@ class Dashboard:
         self.root.attributes("-fullscreen", enabled)
 
     def go_back(self, _event):
+        if self.telemetry.dismiss():
+            return
         if self.phone_qr is not None:
             self.close_phone_qr()
         elif self.picker is not None:
@@ -163,11 +168,10 @@ class Dashboard:
         self.map = TrackerMap(self.map_screen, self.map_note.set)
         status = ttk.Frame(self.map_screen)
         status.place(x=8, y=8)
-        ttk.Label(status, textvariable=self.metrics, padding=(9, 3)).grid(row=0, sticky="w")
         self.fence_notice = ttk.Label(status, textvariable=self.fence_message, padding=(8, 4), wraplength=440)
         command_notice = ttk.Label(status, textvariable=self.command_message, padding=(8, 4), wraplength=440)
         for row, (label, value) in enumerate(((self.fence_notice, self.fence_message),
-                                              (command_notice, self.command_message)), start=1):
+                                              (command_notice, self.command_message))):
             label.grid(row=row, sticky="w")
             self.hide_empty_status(label, value)
             value.trace_add("write", lambda *_, widget=label, text=value: self.hide_empty_status(widget, text))
@@ -558,6 +562,7 @@ class Dashboard:
         self.show(self.connection_screen)
 
     def show(self, screen):
+        self.telemetry.dismiss()
         self.close_picker()
         self.close_phone_qr()
         if self.screen is not None:
@@ -630,6 +635,7 @@ class Dashboard:
 
     def tick(self):
         packet = self.receiver.status() if self.receiver else None
+        self.telemetry.set_readings(packet, self.point is not None)
         if packet is not None:
             sats = packet["satellites"] if packet["satellites"] >= 0 else "—"
             fix = "GPS fix" if packet["trusted"] else "Acquiring GPS"
