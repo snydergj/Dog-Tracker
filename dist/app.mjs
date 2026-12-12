@@ -7,6 +7,7 @@ const trackerWeb = document.documentElement.hasAttribute('data-tracker-web');
 const loraBase = document.documentElement.hasAttribute('data-lora-base');
 const sharedFences = trackerWeb && !loraBase;
 const directWifi = document.documentElement.hasAttribute('data-direct-wifi');
+ui['base-fence-note'].hidden = !sharedFences;
 const overview = [39, -96];
 const map = leaflet?.map(ui.map, { maxZoom: 22 }).setView(overview, 4);
 const mapNotice = ui['map-notice'];
@@ -370,11 +371,6 @@ function renderFence() {
   ui['cancel-fence'].disabled = savingFences;
   ui['remove-fence'].disabled = savingFences;
   ui['import-fences'].disabled = !loadedFences || savingFences || drawing;
-  const collarBeeps = ui['collar-fence-beeps'];
-  collarBeeps.hidden = !sharedFences || drawing;
-  collarBeeps.disabled = !loadedFences || savingFences || (!fence && !fenceBook.collarBeeps);
-  collarBeeps.setAttribute('aria-pressed', String(fenceBook.collarBeeps === true));
-  collarBeeps.textContent = fenceBook.collarBeeps ? 'Collar beeps on' : 'Collar beeps off';
   for (const key of ['show-fence', 'remove-fence']) ui[key].hidden = drawing || !fence || !map;
   ui.map.dataset.drawing = drawing;
   fenceLayer?.remove();
@@ -486,8 +482,6 @@ ui['save-fence'].addEventListener('click', async () => {
   if (await saveFenceBook({ ...fenceBook, presets, active })) finishFenceEdit();
 });
 ui['fence-preset'].addEventListener('change', () => saveFenceBook({ ...fenceBook, active: Number(ui['fence-preset'].value) }));
-ui['collar-fence-beeps'].addEventListener('click', () =>
-  saveFenceBook({ ...fenceBook, collarBeeps: !fenceBook.collarBeeps }));
 ui['show-fence'].addEventListener('click', () => map.fitBounds(fenceLayer.getBounds(), { padding: [24, 24], maxZoom: 22 }));
 ui['remove-fence'].addEventListener('click', () => {
   const presets = fenceBook.presets.filter((_, index) => index !== fenceBook.active);

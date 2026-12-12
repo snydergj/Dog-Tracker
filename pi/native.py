@@ -8,11 +8,12 @@ import shutil
 import struct
 import subprocess
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk
 
-from geofence import FenceMonitor, load_presets, save_presets, validate
-from lora import LoraReceiver
+from geofence import FenceMonitor, ReturnWarnings, load_base_point, load_presets, save_base_point, save_presets, validate
+from lora import LoraReceiver, NOTICE_SECONDS
 from native_map import EARTH_CIRCUMFERENCE, TrackerMap, wrapped_delta
 from phone import PhoneView
 from telemetry import TelemetryStrip
@@ -83,6 +84,11 @@ class Dashboard:
         self.breadcrumbs = Breadcrumbs()
         self.fence_monitor = FenceMonitor()
         self.keep_out_monitor = FenceMonitor()
+        self.return_warnings = ReturnWarnings()
+        try:
+            self.base_point = load_base_point()
+        except (OSError, ValueError):
+            self.base_point = None
         self.presets, self.active_fence, self.active_keep_out = [], -1, -1
         self.fence_load_error = None
         try:
@@ -90,7 +96,7 @@ class Dashboard:
         except (OSError, ValueError) as error:
             self.fence_load_error = f"Could not read fences: {error}"
         self.alerts_enabled = False
-        self.collar_alerts_enabled = False
+        self.collar_alerts_enabled = True
         self.audio_player = shutil.which("aplay")
         self.drawing = None
         self.picker = None
@@ -99,10 +105,11 @@ class Dashboard:
         self.phone_qr = None
         self.phone_state = {}
         self.command_message = tk.StringVar()
+        self.local_notice_until = 0
         self.phone_link = tk.StringVar(value="Start phone sharing to get a link and QR code.")
         self.phone_note = tk.StringVar()
         self.tablet = fullscreen
-        root.title("Dog Tracker")
+        root.title("Jamboni")
         root.geometry("800x480")
         root.minsize(520, 340)
         root.attributes("-fullscreen", fullscreen)
@@ -126,7 +133,7 @@ class Dashboard:
 
         nav = ttk.Frame(root, padding=(8, 4))
         nav.pack(fill="x")
-        ttk.Label(nav, text="Dog Tracker", style="Title.TLabel").pack(side="left", padx=(0, 8))
+        ttk.Label(nav, text="Jamboni", style="Title.TLabel").pack(side="left", padx=(0, 8))
         self.map_button = ttk.Button(nav, text="Map", width=-5, command=self.show_map)
         self.map_button.pack(side="left", padx=3)
         self.connection_button = ttk.Button(nav, text="Connection", width=-10, command=self.show_connection)
@@ -256,7 +263,7 @@ class Dashboard:
             button.grid(row=5 + index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
             if label == "Alerts off":
                 self.alert_button = button
-        self.collar_alert_button = ttk.Button(panel, text="Collar beeps off", command=self.toggle_collar_alerts)
+        self.collar_alert_button = ttk.Button(panel, text="Collar beeps on", command=self.toggle_collar_alerts)
         self.collar_alert_button.grid(row=8, column=0, columnspan=2, sticky="ew", padx=2, pady=2)
         self.refresh_fence_choice()
         self.fence_radius.trace_add("write", lambda *_: self.update_draft())
@@ -329,6 +336,7 @@ class Dashboard:
         self.map.keep_out = self.selected_keep_out()
         self.fence_monitor.reset()
         self.keep_out_monitor.reset()
+        self.return_warnings.reset()
         self.refresh_fence_choice()
         self.cancel_edit()
         return True
@@ -438,11 +446,14 @@ class Dashboard:
     def send_signal(self, action):
         if self.receiver is None or not self.receiver.signal(action):
             self.command_message.set("Collar command unavailable · check Connection")
+            self.local_notice_until = time.monotonic() + NOTICE_SECONDS
         else:
+            self.local_notice_until = 0
             self.command_message.set("Waiting for collar confirmation")
 
     def toggle_collar_alerts(self):
         self.collar_alerts_enabled = not self.collar_alerts_enabled
+        self.return_warnings.reset()
         self.collar_alert_button.configure(text="Collar beeps on" if self.collar_alerts_enabled else "Collar beeps off")
 
     def build_connection_screen(self):
@@ -459,6 +470,11 @@ class Dashboard:
             ttk.Button(controls, text=text, command=command).pack(side="left", padx=(0, 5))
         ttk.Label(screen, textvariable=self.connection_status, wraplength=480).pack(anchor="w", pady=(12, 6))
         ttk.Label(screen, textvariable=self.device_details, wraplength=480).pack(anchor="w")
+        recall = ttk.Frame(screen)
+        recall.pack(fill="x", pady=(6, 0))
+        ttk.Button(recall, text="Mark base here", command=self.mark_base_here).pack(side="left", padx=(0, 8))
+        self.base_note = tk.StringVar(value="Base location saved." if self.base_point else "Place the collar beside the base, then mark it.")
+        ttk.Label(recall, textvariable=self.base_note, wraplength=320).pack(side="left", fill="x", expand=True)
         ttk.Label(screen, text="Phone screen", style="Title.TLabel").pack(anchor="w", pady=(10, 4))
         link = ttk.Entry(screen, textvariable=self.phone_link, state="readonly")
         link.pack(fill="x")
@@ -470,6 +486,21 @@ class Dashboard:
         for button in (self.share_button, self.qr_button, self.copy_button):
             button.pack(side="left", padx=(0, 5))
         ttk.Label(screen, textvariable=self.phone_note, wraplength=450).pack(anchor="w")
+
+    def mark_base_here(self):
+        packet = self.receiver.status() if self.receiver else None
+        if not packet or not packet["trusted"] or packet["accuracyPending"]:
+            self.base_note.set("Wait for a reliable collar GPS fix.")
+            return
+        point = (packet["latitude"], packet["longitude"])
+        try:
+            save_base_point(point)
+        except OSError as error:
+            self.base_note.set(f"Could not save base location: {error}")
+            return
+        self.base_point = point
+        self.return_warnings.reset()
+        self.base_note.set("Base location saved.")
 
     def show_usb_picker(self):
         ports = self.refresh_ports()
@@ -658,27 +689,28 @@ class Dashboard:
             self.breadcrumbs.pause()
 
         fences = (self.selected_fence(), self.selected_keep_out())
-        if any(fences) and self.drawing is None:
-            results = []
-            for fence, monitor in zip(fences, (self.fence_monitor, self.keep_out_monitor)):
-                if fence is not None:
-                    status, level = monitor.sample(fence, packet)
-                    results.append((monitor.priority, level, fence, status))
-            priority, _, fence, status = max(results, key=lambda item: item[0])
+        results = [(monitor, fence, *monitor.sample(fence, packet))
+                   for fence, monitor in zip(fences, (self.fence_monitor, self.keep_out_monitor)) if fence is not None]
+        if results:
+            monitor, fence, status, _ = max(results, key=lambda result: result[0].priority)
+            priority = monitor.priority
             rule = "Keep out" if fence["mode"] == "outside" else "Stay inside"
             extra = " · 2 fences active" if all(fences) else ""
-            self.fence_message.set(f"{fence['name']} · {rule} · {status}{extra}")
-            self.fence_notice.configure(foreground="#ff9a8a" if priority == 5 else "#ffda91" if priority else "#dfebf6")
-            level = max(item[1] for item in results)
-            if level and self.collar_alerts_enabled and self.receiver:
-                self.receiver.signal("beep")
+            if self.drawing is None:
+                self.fence_message.set(f"{fence['name']} · {rule} · {status}{extra}")
+                self.fence_notice.configure(foreground="#ff9a8a" if priority == 5 else "#ffda91" if priority else "#dfebf6")
+            level = max(item[3] for item in results)
             if level and self.alerts_enabled:
                 if self.audio_player:
                     threading.Thread(target=play_alert, args=(self.audio_player, level), daemon=True).start()
                 else:
                     self.root.bell()
+        if packet is not None:
+            self.update_collar_fence(packet, results)
+        else:
+            self.return_warnings.pause()
         command = self.receiver.command_status() if self.receiver else ""
-        if command:
+        if time.monotonic() >= self.local_notice_until:
             self.command_message.set(command)
         fresh = packet is not None and packet["trusted"]
         trail = self.breadcrumbs.points if self.breadcrumbs.enabled else ()
@@ -691,6 +723,29 @@ class Dashboard:
                                     fenceStatus=self.fence_message.get(),
                                     command=command)
         self.tick_job = self.root.after(350, self.tick)
+
+    def update_collar_fence(self, packet, results):
+        state = "unknown"
+        distance = None
+        priority = 0
+        margin = 0
+        reliable = self.receiver.recent(packet) and packet["trusted"] and not packet["accuracyPending"]
+        if results and reliable:
+            monitor = max((item[0] for item in results), key=lambda item: item.priority)
+            priority, margin = monitor.priority, monitor.margin
+            state = "outside" if priority == 5 else "near" if priority else "inside"
+            if priority >= 4:
+                pos = (packet["latitude"], packet["longitude"])
+                distance = distance_meters(pos, self.base_point) / 0.3048 if self.base_point else monitor.distance
+        now = time.monotonic()
+        due = self.return_warnings.due(packet["sample"], distance, margin, priority == 5, now)
+        can_repeat = priority == 5 and self.collar_alerts_enabled and now >= self.return_warnings.returning_until
+        if self.collar_alerts_enabled:
+            if due and self.receiver.signal("return" if packet.get("fenceControl") else "vibrate"):
+                self.return_warnings.sent(now)
+            elif reliable and priority < 4 and any(0 < item[3] < 4 for item in results):
+                self.receiver.signal("beep")
+        self.receiver.set_fence(packet, "return" if can_repeat else state)
 
     def close(self):
         self.root.after_cancel(self.tick_job)

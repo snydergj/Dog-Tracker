@@ -17,6 +17,7 @@ let pin;
 let fenceLayer;
 let fenceKey;
 let commandPending = false;
+let localStatusUntil = 0;
 
 document.getElementById('aerial').addEventListener('click', event => {
   const enabled = !map.hasLayer(imagery);
@@ -37,6 +38,7 @@ for (const button of buttons) {
       actionStatus.textContent = 'Could not reach the Pi';
     } finally {
       commandPending = false;
+      localStatusUntil = Date.now() + 4000;
     }
   });
 }
@@ -53,7 +55,7 @@ async function poll() {
     for (const button of buttons) button.disabled = !state.link;
     status.textContent = state.metrics;
     fenceStatus.textContent = state.fenceStatus;
-    if (state.command) actionStatus.textContent = state.command;
+    if (state.command || Date.now() >= localStatusUntil) actionStatus.textContent = state.command || '';
     if (state.point) {
       if (!pin) {
         pin = L.circleMarker(state.point, { radius: 9, color: '#fff', weight: 3, fillOpacity: 1 }).addTo(map);

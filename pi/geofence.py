@@ -1,22 +1,25 @@
 """Persistent polygon and circle presets and GPS-aware fence alerts."""
 
 import json
+from collections import deque
 import math
 import os
 from pathlib import Path
 import time
 
 FENCE_PATH = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "dog-tracker" / "fences.json"
+BASE_POINT_PATH = FENCE_PATH.with_name("base-point.json")
 EARTH_CIRCUMFERENCE = 2 * math.pi * 6371008.8
 FEET_PER_DEGREE = EARTH_CIRCUMFERENCE / (360 * 0.3048)
 
 
-def validate(preset):
-    def point_valid(point):
-        return (isinstance(point, (list, tuple)) and len(point) == 2
-                and all(type(value) in (float, int) for value in point)
-                and -90 <= point[0] <= 90 and -180 <= point[1] <= 180)
+def point_valid(point):
+    return (isinstance(point, (list, tuple)) and len(point) == 2
+            and all(type(value) in (float, int) for value in point)
+            and -90 <= point[0] <= 90 and -180 <= point[1] <= 180)
 
+
+def validate(preset):
     if not isinstance(preset, dict) or preset.get("mode") not in ("inside", "outside"):
         return False
     name = preset.get("name")
@@ -80,6 +83,23 @@ def save_presets(presets, active, path=FENCE_PATH, *, keep_out=-1):
     temporary.replace(path)
 
 
+def load_base_point(path=BASE_POINT_PATH):
+    try:
+        point = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if not point_valid(point):
+        raise ValueError("Invalid saved base location")
+    return point
+
+
+def save_base_point(point, path=BASE_POINT_PATH):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(point), encoding="utf-8")
+    temporary.replace(path)
+
+
 def boundary_feet(fence, point):
     latitude, longitude = point
     if fence.get("shape") == "circle":
@@ -113,6 +133,7 @@ class FenceMonitor:
         self.outside_count = 0
         self.announced = 0
         self.priority = 0
+        self.distance = self.margin = 0
         self.message = "Waiting for a reliable GPS fix"
 
     def sample(self, fence, packet, now=None):
@@ -131,6 +152,7 @@ class FenceMonitor:
             distance = -distance
         error = packet["horizontalErrorM"]
         margin = max(5, 2 * error / 0.3048) if error > 0 else 20
+        self.distance, self.margin = distance, margin
         level = 0
         thresholds = (20, 10, 5, 0)
         if distance <= margin:
@@ -141,7 +163,7 @@ class FenceMonitor:
         elif distance > 0:
             self.outside_since = now if self.outside_since is None else self.outside_since
             self.outside_count += 1
-            confirmed = self.outside_count >= 3 and now - self.outside_since >= 3
+            confirmed = self.outside_count >= 2 and now - self.outside_since >= 2
             position = "inside keep-out zone" if keep_out else "outside fence"
             self.message = f"{distance:.1f} ft {position}" + ("" if confirmed else " · Checking crossing")
             level = 4 if confirmed else 0
@@ -160,3 +182,39 @@ class FenceMonitor:
             return self.message, 0
         self.announced = level
         return self.message, level
+
+
+class ReturnWarnings:
+    """Repeat while reliably outside, with a quiet interval after measurable return progress."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.history = deque()
+        self.last_sample = None
+        self.returning_until = 0
+        self.next_warning = 0
+
+    def pause(self):
+        self.history.clear()
+        self.last_sample = None
+
+    def due(self, sample, distance, margin, confirmed, now):
+        if distance is None:
+            self.pause()
+            return False
+        if sample != self.last_sample:
+            self.last_sample = sample
+            while self.history and now - self.history[0][0] > 12:
+                self.history.popleft()
+            if self.history:
+                initial = self.history[0][1]
+                previous = self.history[-1][1]
+                if initial - distance > max(5, margin / 2) and previous - distance > 1:
+                    self.returning_until = now + 10
+            self.history.append((now, distance))
+        return confirmed and now >= max(self.next_warning, self.returning_until)
+
+    def sent(self, now):
+        self.next_warning = now + 6

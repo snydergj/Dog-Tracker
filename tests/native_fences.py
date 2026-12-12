@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pi"))
-from geofence import FenceMonitor, boundary_feet, load_presets, save_presets, validate
+from geofence import FenceMonitor, ReturnWarnings, boundary_feet, load_base_point, load_presets, save_base_point, save_presets, validate
 from lora import LoraReceiver
 
 
@@ -39,21 +39,21 @@ class NativeFencesTest(unittest.TestCase):
 
         main, extra = FenceMonitor(), FenceMonitor()
         packet = dict(trusted=True, accuracyPending=False, horizontalErrorM=2, latitude=32, longitude=-95)
-        for count in range(3):
+        for count in range(2):
             sample = dict(packet, sample=str(count))
             self.assertEqual(main.sample(self.circle, sample, count * 3), ("100.0 ft inside fence", 0))
             message, level = extra.sample(zone, sample, count * 3)
         self.assertEqual((message, level), ("25.0 ft inside keep-out zone", 4))
         self.assertGreater(extra.priority, main.priority)
 
-    def test_three_distinct_fixes_required(self):
+    def test_two_distinct_fixes_required(self):
         monitor = FenceMonitor()
         packet = dict(trusted=True, accuracyPending=False, horizontalErrorM=2,
                       latitude=32.001, longitude=-95, sample="a")
         self.assertEqual(monitor.sample(self.circle, packet, 0)[1], 0)
         self.assertEqual(monitor.sample(self.circle, packet, 2)[1], 0)
-        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="b"), 3)[1], 0)
-        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="c"), 6)[1], 4)
+        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="b"), 3)[1], 4)
+        self.assertEqual(monitor.sample(self.circle, dict(packet, sample="c"), 6)[1], 0)
         self.assertEqual(monitor.sample(self.circle, dict(packet, sample="d"), 9)[1], 0)
         monitor.sample(self.circle, None, 10)
         self.assertEqual(monitor.sample(self.circle, dict(packet, sample="e"), 11)[1], 0)
@@ -78,6 +78,47 @@ class NativeFencesTest(unittest.TestCase):
         reply = bytearray(f'{{"protocol":1,LORA RESULT {identifier} DISABLED'.encode())
         receiver._read_command_result(reply)
         self.assertEqual(receiver.command_status(), "Collar output is disabled")
+        receiver._command_result_at -= 5
+        self.assertEqual(receiver.command_status(), "")
+
+    def test_fence_status_is_tied_to_fresh_receiver_packet(self):
+        import time
+        receiver = LoraReceiver("test")
+        writes = []
+        port = SimpleNamespace(write=writes.append)
+        packet = dict(sample="2:31", fenceControl=True)
+        receiver._packet = (time.monotonic(), packet)
+        receiver.set_fence(packet, "outside")
+        receiver._write_command(port)
+        receiver.set_fence(packet, "outside")
+        receiver._write_command(port)
+        self.assertEqual(writes, [b"\nLORA FENCE 2 31 OUTSIDE\n"])
+        stale = dict(sample="2:32", fenceControl=True)
+        receiver._packet = (time.monotonic() - 1, stale)
+        receiver.set_fence(stale, "inside")
+        receiver._write_command(port)
+        self.assertEqual(len(writes), 1)
+
+    def test_repeats_while_stalled_and_pauses_during_return(self):
+        cues = ReturnWarnings()
+        self.assertFalse(cues.due("a", 100, 10, False, 0))
+        self.assertTrue(cues.due("b", 100, 10, True, 3))
+        cues.sent(3)
+        self.assertFalse(cues.due("c", 100, 10, True, 6))
+        self.assertTrue(cues.due("d", 100, 10, True, 9))
+        cues.sent(9)
+        self.assertFalse(cues.due("e", 88, 10, True, 15))
+        self.assertFalse(cues.due("f", 78, 10, True, 18))
+        self.assertFalse(cues.due("g", 78, 10, True, 24))
+        self.assertTrue(cues.due("h", 78, 10, True, 30))
+        self.assertFalse(cues.due("i", None, 10, False, 36))
+
+    def test_base_location_round_trips_independently_of_fences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "base.json"
+            self.assertIsNone(load_base_point(path))
+            save_base_point((32, -95), path)
+            self.assertEqual(load_base_point(path), [32, -95])
 
     def test_center_reports_the_saved_rule(self):
         packet = dict(trusted=True, accuracyPending=False, horizontalErrorM=2,
@@ -88,8 +129,7 @@ class NativeFencesTest(unittest.TestCase):
         keep_out = dict(self.circle, mode="outside")
         self.assertEqual(monitor.sample(keep_out, packet, 0),
                          ("100.0 ft inside keep-out zone · Checking crossing", 0))
-        monitor.sample(keep_out, dict(packet, sample="b"), 3)
-        self.assertEqual(monitor.sample(keep_out, dict(packet, sample="c"), 6),
+        self.assertEqual(monitor.sample(keep_out, dict(packet, sample="b"), 3),
                          ("100.0 ft inside keep-out zone", 4))
 
 

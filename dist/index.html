@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dog Tracker</title>
+  <title>Jamboni</title>
   <link rel="stylesheet" href="/leaflet.css">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/leaflet.js"></script>
@@ -11,7 +11,7 @@
 </head>
 <body>
   <header>
-    <div><p class="subtitle">Heltec Wireless Tracker V2</p><h1>Dog Tracker</h1></div>
+    <div><p class="subtitle">Heltec Wireless Tracker V2</p><h1>Jamboni</h1></div>
     <div class="header-controls">
       <span id="source" class="badge" data-active="false">Disconnected</span>
       <div id="pi-controls" hidden>
@@ -90,7 +90,7 @@
         </div>
         <div class="alert-options">
           <button type="button" id="enable-alerts" class="secondary" aria-pressed="false">Enable alerts</button>
-          <button type="button" id="collar-fence-beeps" class="secondary" aria-pressed="false" hidden>Collar beeps off</button>
+          <span id="base-fence-note" hidden>Collar warnings use the fences selected on the Pi.</span>
           <label id="voice-option" hidden><input type="checkbox" id="voice-alerts"> Voice</label>
           <label id="vibration-option" hidden><input type="checkbox" id="vibration-alerts"> Vibration</label>
         </div>

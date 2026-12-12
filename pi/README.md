@@ -1,4 +1,4 @@
-# Dog Tracker on a Raspberry Pi 3 B+
+# Jamboni on a Raspberry Pi 3 B+
 
 The Pi serves the touch dashboard locally. It can read GPS from a USB-connected Heltec LoRa base station or connect directly to the collar over Wi-Fi.
 
@@ -12,7 +12,7 @@ GitHub Actions builds both images in the `heltec-wireless-tracker-v2` workflow a
 2. From the cloned repository, run `python3 pi/pair.py /dev/ttyACM0` on the collar. Press **RST** after it acknowledges the save. The script creates the pairing key in `~/.dog-tracker-lora-key` on the Pi. Keep that file private. If you erase the collar’s entire flash, generate a fresh key by using a new key-file path and pairing both boards again.
 3. Repeat the same command and reset on the base using its actual serial device. Pairing both from the same Pi account uses the same key.
 4. Leave the base plugged in and run `python3 pi/dashboard.py --serial /dev/ttyACM0 --kiosk`, substituting the base’s path. Prefer its `/dev/serial/by-id/` path once you know it. The dashboard shows signal strength and battery voltage when packets arrive. After the collar acquires a reliable GPS fix outdoors, verify that the marker appears. If no fresh packets arrive for ten seconds, the dashboard marks the link disconnected and pauses geofence evaluation.
-5. Once the LoRa map works, connect the collar by USB and run `python3 pi/pair.py /dev/ttyACM0 --lora-only` with the collar’s port, then press **RST**. Hold **USER** for about a second to restore home Wi-Fi on the collar. Wi-Fi stays available until you explicitly select LoRa-only mode.
+5. From v1.0.16, a paired collar starts in LoRa mode. Hold **USER** for about one second and release to reboot into Wi-Fi for maintenance or OTA. A normal restart returns it to LoRa. Hold **USER** for three seconds to edit the saved Wi-Fi setup.
 
 In USB LoRa mode, the Pi dashboard starts on the Offline map and stores fence presets in its browser. It uses the collar’s GPS uncertainty for local fence alerts. Presets created on the collar’s Wi-Fi dashboard live on the collar. An internet connection on the Pi enables its Street and Satellite layers. A Google Maps key is not required for the bench test.
 
@@ -39,7 +39,7 @@ Use the base station’s actual serial device if it differs. With no `--serial` 
 
 #### Desktop shortcut
 
-From the Pi’s Terminal, run this once to add **Dog Tracker** to the desktop and the **Accessories** menu.
+From the Pi’s Terminal, run this once to add **Jamboni** to the desktop and the **Accessories** menu.
 
 ```bash
 cd ~/Dog-Tracker
@@ -47,7 +47,7 @@ git pull --ff-only
 python3 pi/shortcut.py
 ```
 
-Close any running dashboard, then choose **Raspberry menu → Accessories → Dog Tracker**. If you use the desktop icon and the Pi asks what to do with it, choose **Execute**. The **Open** option shows the shortcut in Mousepad.
+Close any running dashboard, then choose **Raspberry menu → Accessories → Jamboni**. An older shortcut may still be labeled **Dog Tracker** on its first launch after updating. If you use the desktop icon and the Pi asks what to do with it, choose **Execute**. The **Open** option shows the shortcut in Mousepad.
 
 The launcher updates the checkout with a fast-forward pull, opens the native app fullscreen and detects the USB base station. If the update fails or times out, it opens the installed copy. The last update log is at `~/.local/state/dog-tracker/launch.log` unless you set `XDG_STATE_HOME`.
 
@@ -61,9 +61,11 @@ The map opens on an offline grid. **Satellite** loads USGS aerial imagery when t
 
 The top bar shows GPS fix, satellite count, LoRa signal strength, and signal-to-noise ratio. Tap any reading to see its units, GPS accuracy, and collar battery voltage. A narrow window shows a single **Stats** button.
 
-Tap **Fence** to name a new polygon or circle. Choose **Stay inside** or **Keep out**. Tap the map to add polygon corners or set a circle’s center and enter its radius in feet. Tap **Save** to add it to the preset list. Saving with an existing name replaces that preset. **Main fence off** disables the primary boundary. Presets are stored on the Pi across restarts. **Alerts on** plays a local Pi sound at the 20, 10, and 5 ft approach thresholds and on a confirmed crossing. Allow for GPS uncertainty when testing the thresholds. The app needs three distinct reliable fixes beyond the margin to confirm a crossing. Attach speakers to the Pi or use HDMI audio to hear alerts.
+Tap **Fence** to name a new polygon or circle. Choose **Stay inside** or **Keep out**. Tap the map to add polygon corners or set a circle’s center and enter its radius in feet. Tap **Save** to add it to the preset list. Saving with an existing name replaces that preset. **Main fence off** disables the primary boundary. Presets are stored on the Pi across restarts. **Alerts on** plays a local Pi sound at the 20, 10, and 5 ft approach thresholds and on a confirmed crossing. The Pi needs two distinct reliable fixes beyond the GPS uncertainty margin, at least two seconds apart, to confirm a crossing. Attach speakers to the Pi or use HDMI audio to hear local alerts.
 
-For a collar you want to hear on a walk, turn on **Fence → Collar beeps** on the Pi. The Pi sends a beep over LoRa when an active fence triggers a warning. If warnings happen within the same command cooldown, they can share a single beep. For a walk without the base, save the fence in the collar’s Wi-Fi dashboard and turn on **Collar beeps** there with collar firmware v1.0.15 or later. That setting is saved on the collar and works even after disconnecting the phone. Use the setting on the device that stores your fence.
+With v1.0.16 on both Heltecs, the Pi evaluates its active fences and sends the result over LoRa. The collar shows green when clear, yellow near the boundary or while confirming a crossing, and red after a confirmed crossing. A hollow gray dot means there is no fresh verdict. The Pi must remain running and within LoRa range. The collar Wi-Fi dashboard's saved presets are for preview.
+
+**Fence → Collar beeps** is on when Jamboni starts. Approach warnings use the normal beep. Confirmed crossings use the motor or the faster buzzer rhythm on a buzzer-only collar, repeating about every six seconds while stalled outside. In **Connection**, place the collar beside the base and tap **Mark base here** to save the return point. The fast cue pauses when reliable fixes show progress toward that point and resumes if progress stops for about ten seconds. Until a base point is saved, Jamboni looks for progress toward the fence boundary. Weak GPS and uncertain crossings pause outside cues.
 
 To create a keep-out area inside the property, leave the main **Stay inside** fence selected. Tap **Fence → New**, enter a different name, tap the rule to choose **Keep out**, and draw a polygon or circle. Tap **Save**. It becomes the extra keep-out zone while the main fence stays active. The two fence buttons open touch-friendly lists of saved fences. Use **Extra keep-out** to choose a zone or turn it off. The map shows the main boundary in green and the keep-out zone in orange. Both boundaries can raise alerts.
 

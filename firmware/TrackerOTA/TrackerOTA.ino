@@ -72,9 +72,9 @@ void printPortalNotice() {
 }
 
 void showForm() {
-  String page = R"HTML(<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dog Tracker Wi-Fi</title>
+  String page = R"HTML(<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Jamboni Wi-Fi</title>
 <style>body{font:1rem/1.5 system-ui;margin:3rem auto;padding:0 1rem;max-width:28rem;color:#162d26}label{display:block;margin-top:1rem}input,button{display:block;font:inherit;padding:.55rem;box-sizing:border-box;width:100%;margin-top:.25rem}button{background:#0d5c43;color:white;border:0;border-radius:.4rem;margin-top:1.25rem}p{color:#435c53}</style>
-<h1>Dog Tracker Wi-Fi</h1><form method="post" action="/setup">
+<h1>Jamboni Wi-Fi</h1><form method="post" action="/setup">
 <label>2.4 GHz network name<input name="network" required maxlength="32" autocomplete="off"></label>
 <label>Wi-Fi password<input name="password" type="password" maxlength="64" autocomplete="new-password"></label>
 <label>GitHub update token (optional)<input name="token" type="password" maxlength="255" autocomplete="new-password"></label>
@@ -113,6 +113,7 @@ void saveForm() {
     return;
   }
   portal.sendHeader("Cache-Control", "no-store");
+  if (radioReady) trackerRadio::setLoraOnly(false);
   portal.send(200, "text/plain", "Settings saved. The tracker will restart and join the network.");
   restartAt = millis() + 1500;
 }
@@ -464,11 +465,19 @@ void refreshDashboard(uint32_t now) {
   drawnAt = now;
 
   DisplayNetwork network = DisplayNetwork::Offline;
-  if (portalOpen) network = DisplayNetwork::Setup;
+  if (radioOnly) network = DisplayNetwork::LoRa;
+  else if (portalOpen) network = DisplayNetwork::Setup;
   else if (connecting) network = DisplayNetwork::Joining;
   else if (WiFi.status() == WL_CONNECTED) network = DisplayNetwork::Connected;
+  FenceLight indicator = FenceLight::Neutral;
+  switch (trackerRadio::baseFence()) {
+    case trackerRadio::FenceState::Inside: indicator = FenceLight::Inside; break;
+    case trackerRadio::FenceState::Near: indicator = FenceLight::Near; break;
+    case trackerRadio::FenceState::Outside: indicator = FenceLight::Outside; break;
+    case trackerRadio::FenceState::Unknown: break;
+  }
   const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.trusted(now),
-                         temperatureRead(), network, fenceLight, batteryMillivolts};
+                         temperatureRead(), network, indicator, batteryMillivolts};
   if (directOpen) {
     static int lastClients = -1;
     const int clients = WiFi.softAPgetStationNum();
@@ -514,12 +523,11 @@ void setup() {
   if (storage.getBytesLength("settings") == sizeof(settings)) storage.getBytes("settings", &settings, sizeof(settings));
   const bool forceSetup = storage.getBool("setup", false);
   const bool forceDirect = storage.getBool("direct", false);
-  if (forceSetup) {
-    storage.remove("setup");
-    if (forceDirect) storage.remove("direct");
-  }
+  if (forceSetup) storage.remove("setup");
+  if (forceDirect) storage.remove("direct");
   radioReady = trackerRadio::begin(false);
-  radioOnly = radioReady && !forceSetup && trackerRadio::loraOnly();
+  const bool preferRadio = radioReady && trackerRadio::loraOnly();
+  radioOnly = preferRadio && !forceSetup && !forceDirect;
   portal.on("/", HTTP_GET, [] {
     if (portalOpen) showForm();
     else sendDashboardAsset("text/html; charset=utf-8", directOpen ? dashboard::kDirectIndex : dashboard::kIndex);
@@ -567,7 +575,6 @@ void loop() {
   }
   if (count) Serial.write(output, count);
   fenceLight = fenceMonitor.update(gpsStatus, now);
-  if (fenceMonitor.beepOnFence && fenceMonitor.alertLevel()) trackerRadio::beepForFence();
   serviceBattery(now);
   serviceNetwork();
   serviceRadio(now);

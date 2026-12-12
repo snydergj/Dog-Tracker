@@ -1,4 +1,4 @@
-# Dog Tracker
+# Jamboni
 
 A local browser app for checking a Heltec Wireless Tracker V2 over USB. It shows the latest position, recent trail and serial output. The demo uses a sample route. Position data stays in browser memory.
 

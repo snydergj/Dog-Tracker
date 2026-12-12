@@ -41,6 +41,12 @@ uint64_t peerId;
 uint64_t highestNonce;
 uint64_t lastSent;
 uint64_t lastReading;
+uint64_t sentReading;
+uint32_t readingSample;
+uint8_t queuedFence;
+bool returnAllowed;
+uint32_t fenceReceivedAt;
+FenceState baseFenceState;
 uint32_t radioAt;
 uint32_t readingAt;
 uint8_t outputs;
@@ -64,7 +70,8 @@ static_assert(sizeof(Signal) == sizeof(Reading));
 Signal pending{};
 uint32_t queuedAt;
 bool waitingForReply;
-constexpr const char *kResults[] = {"OK", "DISABLED", "BUSY", "EXPIRED"};
+bool pendingReturn;
+constexpr const char *kResults[] = {"OK", "DISABLED", "BUSY", "EXPIRED", "PAUSED"};
 
 void write24(uint8_t *bytes, uint32_t value) {
   for (int i = 2; i >= 0; --i) {
@@ -229,8 +236,8 @@ bool begin(bool receiver) {
 
 bool send(const Reading &reading) { return transmitFrame(&reading); }
 
-void beepForFence() {
-  if (outputs & 1) startBeeper();
+FenceState baseFence() {
+  return millis() - fenceReceivedAt < 8000 ? baseFenceState : FenceState::Unknown;
 }
 
 bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr) {
@@ -265,6 +272,9 @@ bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr) {
   lastReading = nonce;
   readingAt = millis();
   session = nonce >> 24;
+  readingSample = reading.sample;
+  queuedFence = 0;
+  returnAllowed = false;
   return true;
 }
 
@@ -272,21 +282,31 @@ void serviceSignals(bool receiver) {
   const uint32_t now = millis();
   if (!configured) return;
   if (receiver) {
-    if (!pending.identifier) return;
-    if (now - queuedAt >= 5000 || (waitingForReply && now - radioAt >= 650)) {
+    if (pending.identifier && (now - queuedAt >= 5000 || (waitingForReply && now - radioAt >= 650))) {
       report(pending.identifier, 3);
       pending = {};
       waitingForReply = false;
-    } else if (!waitingForReply && lastReading && now - readingAt >= 55 && now - readingAt < 180) {
-      pending.recipient = peerId;
-      pending.readingNonce = lastReading;
-      transmitFrame(&pending);
-      waitingForReply = true;
+    }
+    const bool sendCue = pending.identifier && (!pendingReturn || returnAllowed);
+    if (!waitingForReply && lastReading && sentReading != lastReading && (sendCue || queuedFence)) {
+      const uint32_t elapsed = now - readingAt;
+      if (elapsed >= 55 && elapsed < (queuedFence ? 850u : 180u)) {
+        Signal frame = sendCue ? pending : Signal{};
+        frame.schema = kCommand;
+        frame.recipient = peerId;
+        frame.readingNonce = lastReading;
+        frame.reserved = queuedFence;
+        sentReading = lastReading;
+        if (transmitFrame(&frame) && sendCue) {
+          pending = frame;
+          waitingForReply = true;
+        }
+      }
     }
     return;
   }
 
-  if (now - radioAt >= 350) {
+  if (now - radioAt >= 1000) {
     if (listening) radio.standby();
     listening = false;
     return;
@@ -298,9 +318,15 @@ void serviceSignals(bool receiver) {
   Signal command;
   memcpy(&command, frame, sizeof(command));
   if (command.schema != kCommand || command.recipient != localId || command.readingNonce != lastSent ||
-      !command.identifier || (command.action != 1 && command.action != 2)) return;
+      command.reserved > 4 || command.action > 2 ||
+      (command.action ? !command.identifier : command.identifier || !command.reserved)) return;
   peerId = peer;
   highestNonce = nonce;
+  if (command.reserved) {
+    baseFenceState = static_cast<FenceState>(command.reserved - 1);
+    fenceReceivedAt = now;
+  }
+  if (!command.action) return;
   static uint32_t lastOutput;
   // Keep the original action in the reply so the base can match it.
   const uint8_t output = command.action == 2 && !(outputs & 2) ? 1 : command.action;
@@ -321,9 +347,13 @@ void serviceSignals(bool receiver) {
   transmitFrame(&command);
 }
 
-bool loraOnly() { return prefs.getBool("only", false); }
+bool loraOnly() {
+  if (!prefs.getBool("wifi-once", false)) return true;
+  prefs.remove("wifi-once");
+  return false;
+}
 
-bool setLoraOnly(bool enabled) { return prefs.putBool("only", enabled) != 0; }
+bool setLoraOnly(bool enabled) { return prefs.putBool("wifi-once", !enabled) != 0; }
 
 void serviceUsb(bool receiver) {
   static char command[80];
@@ -340,16 +370,30 @@ void serviceUsb(bool receiver) {
     command[length] = 0;
     if (!overflow && !strncmp(command, "LORA ", 5)) {
       char action[8], tail;
-      unsigned long identifier;
+      unsigned long identifier, session;
       if (receiver && sscanf(command, "LORA SIGNAL %7s %lu %c", action, &identifier, &tail) == 2 &&
-          identifier && identifier <= 0xffffff && (!strcmp(action, "BEEP") || !strcmp(action, "VIBRATE"))) {
+          identifier && identifier <= 0xffffff &&
+          (!strcmp(action, "BEEP") || !strcmp(action, "VIBRATE") || !strcmp(action, "RETURN"))) {
         if (!configured || pending.identifier) report(identifier, 2);
         else {
           pending = {};
           pending.schema = kCommand;
           pending.action = !strcmp(action, "BEEP") ? 1 : 2;
+          pendingReturn = !strcmp(action, "RETURN");
           pending.identifier = identifier;
           queuedAt = millis();
+        }
+      } else if (receiver && sscanf(command, "LORA FENCE %lu %lu %7s %c", &session, &identifier, action, &tail) == 3) {
+        if (lastReading && session == (lastReading >> 24) && identifier == readingSample) {
+          if (!strcmp(action, "UNKNOWN")) queuedFence = 1;
+          else if (!strcmp(action, "INSIDE")) queuedFence = 2;
+          else if (!strcmp(action, "NEAR")) queuedFence = 3;
+          else if (!strcmp(action, "OUTSIDE") || !strcmp(action, "RETURN")) queuedFence = 4;
+          returnAllowed = !strcmp(action, "RETURN");
+          if (queuedFence && !returnAllowed && pendingReturn && pending.identifier && !waitingForReply) {
+            report(pending.identifier, 4);
+            pending = {};
+          }
         }
       } else {
         bool saved = false;

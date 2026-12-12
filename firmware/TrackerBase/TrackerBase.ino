@@ -19,7 +19,7 @@ void loop() {
     snprintf(line, sizeof(line),
              "{\"protocol\":1,\"flags\":%u,\"satellites\":%d,\"latitudeE7\":%ld,\"longitudeE7\":%ld,"
              "\"session\":%lu,\"sample\":%lu,\"utc\":%ld,\"hdop100\":%u,\"errorCm\":%u,\"batteryMv\":%u,"
-             "\"rssi\":%.1f,\"snr\":%.1f}\n",
+             "\"rssi\":%.1f,\"snr\":%.1f,\"fenceControl\":true}\n",
              static_cast<unsigned>(reading.flags), static_cast<int>(reading.satellites),
              static_cast<long>(reading.latitudeE7), static_cast<long>(reading.longitudeE7),
              static_cast<unsigned long>(session), static_cast<unsigned long>(reading.sample), static_cast<long>(reading.utc),

@@ -7,12 +7,13 @@ import time
 
 PACKET_TIMEOUT = 10
 MAX_LINE = 384
+NOTICE_SECONDS = 4
 
 
-def open_serial(path):
+def open_serial(path, timeout=0.5):
     import serial
 
-    port = serial.Serial(port=None, baudrate=115200, timeout=0.5, write_timeout=2, exclusive=True)
+    port = serial.Serial(port=None, baudrate=115200, timeout=timeout, write_timeout=2, exclusive=True)
     port.dtr = False
     port.rts = False
     port.port = path
@@ -55,6 +56,7 @@ def parse_packet(raw):
             "batteryMv": bounded_int("batteryMv", 0, 4350),
             "rssi": bounded_number("rssi", -200, 50),
             "snr": bounded_number("snr", -40, 40),
+            "fenceControl": packet.get("fenceControl") is True,
         }
     except (ValueError, TypeError, KeyError, RecursionError):
         return None
@@ -67,6 +69,9 @@ class LoraReceiver:
         self.error = None
         self._commands = threading.Lock()
         self._command = None
+        self._command_result_at = None
+        self._fence = None
+        self._reported_fence = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._read, daemon=True)
 
@@ -85,26 +90,49 @@ class LoraReceiver:
         return last[1]
 
     def signal(self, action):
-        if action not in ("beep", "vibrate") or self.status() is None:
+        if action not in ("beep", "vibrate", "return") or self.status() is None:
             return False
         with self._commands:
             now = time.monotonic()
             if self._command and now - self._command[2] < 5:
                 return False
             self._command = (secrets.randbelow(0xffffff) + 1, action, now, "Queued")
+            self._command_result_at = None
             return True
+
+    def set_fence(self, packet, state):
+        if not packet.get("fenceControl"):
+            return
+        with self._commands:
+            if self._packet is not None and packet is self._packet[1] and packet is not self._reported_fence:
+                self._fence = (packet, state)
+
+    def recent(self, packet):
+        last = self._packet
+        return last is not None and packet is last[1] and time.monotonic() - last[0] < 5
 
     def command_status(self):
         with self._commands:
             if self._command is None:
                 return ""
             _, _, started, status = self._command
-            if status in ("Queued", "Sent to base") and time.monotonic() - started >= 7:
-                return "No command response from USB base"
+            now = time.monotonic()
+            if self._command_result_at is not None and now - self._command_result_at >= NOTICE_SECONDS:
+                return ""
+            if status in ("Queued", "Sent to base") and now - started >= 7:
+                return "No command response from USB base" if now - started < 7 + NOTICE_SECONDS else ""
             return status
 
     def _write_command(self, port):
         with self._commands:
+            if self._fence:
+                packet, state = self._fence
+                current = self._packet
+                if current is not None and packet is current[1] and time.monotonic() - current[0] < 0.8:
+                    session, sample = packet["sample"].split(":")
+                    port.write(f"\nLORA FENCE {session} {sample} {state.upper()}\n".encode("ascii"))
+                    self._reported_fence = packet
+                self._fence = None
             if self._command:
                 identifier, action, started, status = self._command
                 if status == "Queued" and time.monotonic() - started < 4:
@@ -117,15 +145,17 @@ class LoraReceiver:
         if not marker or len(parts) != 2 or not parts[0].isdigit():
             return
         status = {b"OK": "Collar confirmed output", b"DISABLED": "Collar output is disabled",
-                  b"BUSY": "Collar is busy", b"EXPIRED": "Base received command · no collar reply"}.get(parts[1])
+                  b"BUSY": "Collar is busy", b"EXPIRED": "Base received command · no collar reply",
+                  b"PAUSED": "Return cue paused"}.get(parts[1])
         with self._commands:
             if status and self._command and int(parts[0]) == self._command[0]:
                 self._command = (*self._command[:3], status)
+                self._command_result_at = time.monotonic()
 
     def _read(self):
         while not self._stop.is_set():
             try:
-                with open_serial(self.path) as port:
+                with open_serial(self.path, timeout=0.07) as port:
                     self.error = None
                     line = bytearray()
                     dropping = False

@@ -2,7 +2,7 @@
 
 #include "FenceMonitor.h"
 
-enum class DisplayNetwork { Offline, Joining, Connected, Setup };
+enum class DisplayNetwork { Offline, Joining, Connected, Setup, LoRa };
 
 struct Dashboard {
   int utcSeconds;

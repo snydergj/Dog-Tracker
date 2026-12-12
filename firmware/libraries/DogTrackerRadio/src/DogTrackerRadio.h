@@ -21,13 +21,14 @@ static_assert(sizeof(Reading) == 26);
 constexpr uint16_t kSchema = 1;
 constexpr uint8_t kHasFix = 1;
 constexpr uint8_t kTrusted = 2;
+enum class FenceState : uint8_t { Unknown, Inside, Near, Outside };
 
 bool begin(bool receiver);
 bool send(const Reading &reading);
 bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr);
 void serviceUsb(bool receiver);
 void serviceSignals(bool receiver);
-void beepForFence();
+FenceState baseFence();
 bool loraOnly();
 bool setLoraOnly(bool enabled);
 

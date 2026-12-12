@@ -76,6 +76,7 @@ const char *networkLabel(DisplayNetwork status) {
     case DisplayNetwork::Connected: return "WI-FI ONLINE";
     case DisplayNetwork::Joining: return "WI-FI JOINING";
     case DisplayNetwork::Setup: return "WI-FI SETUP";
+    case DisplayNetwork::LoRa: return "LORA";
     default: return "WI-FI OFFLINE";
   }
 }
@@ -115,7 +116,7 @@ void startTrackerDisplay() {
 void drawTrackerDisplay(const Dashboard &dashboard) {
   if (!frame.getBuffer()) return;
   frame.fillScreen(kBackground);
-  label(7, 7, "DOG TRACKER", kText);
+  label(7, 7, "JAMBONI", kText);
   dashboardIndicators(dashboard);
   frame.drawFastHLine(6, 19, 148, kSurface);
 
@@ -142,6 +143,7 @@ void drawTrackerDisplay(const Dashboard &dashboard) {
   frame.drawFastHLine(6, 69, 148, kSurface);
   frame.fillCircle(9, 75, 2, dashboard.network == DisplayNetwork::Connected ? kMint : kMuted);
   label(15, 72, networkLabel(dashboard.network), kMuted);
+  if (dashboard.network == DisplayNetwork::LoRa) label(62, 72, "FENCE", kMuted);
   fenceIndicator(dashboard.fence);
   const char version[] = "v" TRACKER_VERSION;
   label(154 - (sizeof(version) - 1) * 6, 72, version, kMuted);

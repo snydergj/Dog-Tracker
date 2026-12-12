@@ -36,7 +36,7 @@ def install():
     command = f"python3 {desktop_argument(PROJECT / 'pi' / 'shortcut.py')} --launch"
     contents = ("[Desktop Entry]\n"
                 "Type=Application\n"
-                "Name=Dog Tracker\n"
+                "Name=Jamboni\n"
                 "Comment=Update and open the collar dashboard\n"
                 f"Exec={command}\n"
                 "Icon=applications-internet\n"
@@ -45,6 +45,8 @@ def install():
     for folder in (desktop_directory(), xdg_home("XDG_DATA_HOME", ".local/share") / "applications"):
         folder.mkdir(parents=True, exist_ok=True)
         entry = folder / "dog-tracker.desktop"
+        if entry.is_file() and entry.read_text(encoding="utf-8") == contents and os.access(entry, os.X_OK):
+            continue
         entry.write_text(contents, encoding="utf-8")
         entry.chmod(0o755)
         print(f"Installed {entry}")
@@ -54,7 +56,7 @@ def notify(message):
     program = shutil.which("notify-send")
     if program:
         try:
-            subprocess.run([program, "Dog Tracker", message], timeout=5, check=False)
+            subprocess.run([program, "Jamboni", message], timeout=5, check=False)
         except (OSError, subprocess.TimeoutExpired):
             pass
 
@@ -80,6 +82,8 @@ def launch():
                     print("Git pull failed. Opening the installed dashboard.", file=log, flush=True)
             except (OSError, subprocess.TimeoutExpired) as error:
                 print(f"Git pull unavailable. Opening the installed dashboard. {error}", file=log, flush=True)
+            subprocess.run([sys.executable, str(PROJECT / "pi" / "shortcut.py")], cwd=PROJECT,
+                           stdout=log, stderr=subprocess.STDOUT, check=False)
             result = subprocess.run([sys.executable, str(PROJECT / "pi" / "native.py")], cwd=PROJECT,
                                     stdout=log, stderr=subprocess.STDOUT, check=False)
             if result.returncode:
