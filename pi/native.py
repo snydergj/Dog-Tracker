@@ -12,7 +12,10 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from geofence import FenceMonitor, ReturnWarnings, load_base_point, load_presets, save_base_point, save_presets, validate
+from geofence import (
+    MAX_FENCE_ERROR_M, FenceMonitor, ReturnWarnings, load_base_point, load_presets,
+    save_base_point, save_presets, validate,
+)
 from lora import LoraReceiver, NOTICE_SECONDS
 from native_map import EARTH_CIRCUMFERENCE, TrackerMap, wrapped_delta
 from phone import PhoneView
@@ -109,6 +112,10 @@ class Dashboard:
         self.phone_link = tk.StringVar(value="Start phone sharing to get a link and QR code.")
         self.phone_note = tk.StringVar()
         self.tablet = fullscreen
+        self.blanker = tk.Frame(root, background="black", cursor="none", takefocus=True)
+        self.blanker.bind("<ButtonRelease-1>", self.wake_screen)
+        self.blanker.bind("<KeyPress>", self.wake_screen)
+        self.screen_focus = None
         root.title("Jamboni")
         root.geometry("800x480")
         root.minsize(520, 340)
@@ -139,6 +146,7 @@ class Dashboard:
         self.connection_button = ttk.Button(nav, text="Connection", width=-10, command=self.show_connection)
         self.connection_button.pack(side="left", padx=3)
         ttk.Button(nav, text="Exit", width=-5, command=self.close).pack(side="right")
+        ttk.Button(nav, text="Blank", width=-5, command=self.blank_screen).pack(side="right", padx=3)
         self.telemetry = TelemetryStrip(nav, root)
         self.telemetry.pack(side="left", expand=True, fill="x", padx=3)
 
@@ -156,6 +164,23 @@ class Dashboard:
     def set_fullscreen(self, enabled):
         self.tablet = enabled
         self.root.attributes("-fullscreen", enabled)
+
+    def blank_screen(self):
+        self.screen_focus = self.root.focus_get()
+        if not self.tablet:
+            self.root.attributes("-fullscreen", True)
+        self.blanker.place(x=0, y=0, relwidth=1, relheight=1)
+        self.blanker.lift()
+        self.blanker.focus_set()
+
+    def wake_screen(self, _event):
+        self.blanker.place_forget()
+        if not self.tablet:
+            self.root.attributes("-fullscreen", False)
+        if self.screen_focus is not None and self.screen_focus.winfo_exists():
+            self.screen_focus.focus_set()
+        self.screen_focus = None
+        return "break"
 
     def go_back(self, _event):
         if self.telemetry.dismiss():
@@ -689,7 +714,8 @@ class Dashboard:
             self.breadcrumbs.pause()
 
         fences = (self.selected_fence(), self.selected_keep_out())
-        results = [(monitor, fence, *monitor.sample(fence, packet))
+        fence_packet = packet if packet is not None and self.receiver.recent(packet) else None
+        results = [(monitor, fence, *monitor.sample(fence, fence_packet))
                    for fence, monitor in zip(fences, (self.fence_monitor, self.keep_out_monitor)) if fence is not None]
         if results:
             monitor, fence, status, _ = max(results, key=lambda result: result[0].priority)
@@ -705,8 +731,8 @@ class Dashboard:
                     threading.Thread(target=play_alert, args=(self.audio_player, level), daemon=True).start()
                 else:
                     self.root.bell()
-        if packet is not None:
-            self.update_collar_fence(packet, results)
+        if fence_packet is not None:
+            self.update_collar_fence(fence_packet, results)
         else:
             self.return_warnings.pause()
         command = self.receiver.command_status() if self.receiver else ""
@@ -729,9 +755,10 @@ class Dashboard:
         distance = None
         priority = 0
         margin = 0
-        reliable = self.receiver.recent(packet) and packet["trusted"] and not packet["accuracyPending"]
+        reliable = (packet["trusted"] and not packet["accuracyPending"]
+                    and packet["horizontalErrorM"] <= MAX_FENCE_ERROR_M)
         if results and reliable:
-            monitor = max((item[0] for item in results), key=lambda item: item.priority)
+            monitor, fence, message, _ = max(results, key=lambda item: item[0].priority)
             priority, margin = monitor.priority, monitor.margin
             state = "outside" if priority == 5 else "near" if priority else "inside"
             if priority >= 4:
@@ -743,8 +770,11 @@ class Dashboard:
         if self.collar_alerts_enabled:
             if due and self.receiver.signal("return" if packet.get("fenceControl") else "vibrate"):
                 self.return_warnings.sent(now)
-            elif reliable and priority < 4 and any(0 < item[3] < 4 for item in results):
-                self.receiver.signal("beep")
+                self.telemetry.record_cue("Return cue", fence["name"], message)
+            elif reliable and priority < 4:
+                approach = max(results, key=lambda item: item[3], default=None)
+                if approach and 0 < approach[3] < 4 and self.receiver.signal("beep"):
+                    self.telemetry.record_cue("Approach beep", approach[1]["name"], approach[2])
         self.receiver.set_fence(packet, "return" if can_repeat else state)
 
     def close(self):

@@ -11,6 +11,7 @@ FENCE_PATH = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 BASE_POINT_PATH = FENCE_PATH.with_name("base-point.json")
 EARTH_CIRCUMFERENCE = 2 * math.pi * 6371008.8
 FEET_PER_DEGREE = EARTH_CIRCUMFERENCE / (360 * 0.3048)
+MAX_FENCE_ERROR_M = 6
 
 
 def point_valid(point):
@@ -127,30 +128,39 @@ class FenceMonitor:
         self.reset()
 
     def reset(self):
+        self.announced = 0
+        self.lose_fix()
+
+    def lose_fix(self):
         self.last_sample = None
         self.last_at = None
         self.outside_since = None
         self.outside_count = 0
-        self.announced = 0
+        self.approach_since = None
+        self.allowed_fixes = deque()
         self.priority = 0
         self.distance = self.margin = 0
         self.message = "Waiting for a reliable GPS fix"
 
     def sample(self, fence, packet, now=None):
         if not packet or not packet["trusted"] or packet["accuracyPending"]:
-            self.reset()
+            self.lose_fix()
             return self.message, 0
         if self.last_sample == packet["sample"]:
             return self.message, 0
         now = time.monotonic() if now is None else now
         if self.last_at is None or now - self.last_at > 7:
-            self.reset()
+            self.lose_fix()
         self.last_sample, self.last_at = packet["sample"], now
         distance = boundary_feet(fence, (packet["latitude"], packet["longitude"]))
         keep_out = fence["mode"] == "outside"
         if keep_out:
             distance = -distance
         error = packet["horizontalErrorM"]
+        if error > MAX_FENCE_ERROR_M:
+            self.lose_fix()
+            self.message = "Waiting for better GPS accuracy"
+            return self.message, 0
         margin = max(5, 2 * error / 0.3048) if error > 0 else 20
         self.distance, self.margin = distance, margin
         level = 0
@@ -158,9 +168,12 @@ class FenceMonitor:
         if distance <= margin:
             self.outside_since, self.outside_count = None, 0
         if abs(distance) <= margin:
+            self.approach_since = None
             self.message = f"{abs(distance):.1f} ft from boundary · GPS uncertainty overlaps"
             self.priority = 1
         elif distance > 0:
+            self.approach_since = None
+            self.allowed_fixes.clear()
             self.outside_since = now if self.outside_since is None else self.outside_since
             self.outside_count += 1
             confirmed = self.outside_count >= 2 and now - self.outside_since >= 2
@@ -172,16 +185,30 @@ class FenceMonitor:
             clearance = -distance - margin
             while self.announced and clearance > thresholds[self.announced - 1] + 3:
                 self.announced -= 1
-            level = sum(clearance <= threshold for threshold in thresholds[:3])
-            self.priority = level
+            near = sum(clearance <= threshold for threshold in thresholds[:3])
+            self.priority = near
             position = "clear of keep-out zone" if keep_out else "inside fence"
             self.message = f"{-distance:.1f} ft {position}"
-            if level:
-                self.message += f" · Within {thresholds[level - 1]} ft after GPS margin"
+            if near:
+                self.message += f" · Within {thresholds[near - 1]} ft after GPS margin"
+            level = self.approach_level(distance, margin, near, now)
         if level <= self.announced:
             return self.message, 0
         self.announced = level
         return self.message, level
+
+    def approach_level(self, distance, margin, near, now):
+        while self.allowed_fixes and now - self.allowed_fixes[0][0] > 8:
+            self.allowed_fixes.popleft()
+        approaching = any(now - observed_at >= 2 and distance - previous > max(5, margin / 2)
+                          for observed_at, previous in self.allowed_fixes)
+        self.allowed_fixes.append((now, distance))
+        if not near:
+            self.approach_since = None
+            return 0
+        if self.approach_since is None:
+            self.approach_since = now
+        return near if approaching and now - self.approach_since >= 2 else 0
 
 
 class ReturnWarnings:

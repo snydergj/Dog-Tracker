@@ -8,7 +8,10 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pi"))
-from geofence import FenceMonitor, ReturnWarnings, boundary_feet, load_base_point, load_presets, save_base_point, save_presets, validate
+from geofence import (
+    FEET_PER_DEGREE, FenceMonitor, ReturnWarnings, boundary_feet, load_base_point,
+    load_presets, save_base_point, save_presets, validate,
+)
 from lora import LoraReceiver
 
 
@@ -80,6 +83,30 @@ class NativeFencesTest(unittest.TestCase):
         self.assertEqual(receiver.command_status(), "Collar output is disabled")
         receiver._command_result_at -= 5
         self.assertEqual(receiver.command_status(), "")
+
+    def test_approach_requires_sustained_movement_after_fix_loss(self):
+        monitor = FenceMonitor()
+
+        def reading(now, distance, error=1):
+            packet = dict(trusted=True, accuracyPending=False, horizontalErrorM=error, sample=str(now),
+                          latitude=32 + (100 + distance) / FEET_PER_DEGREE, longitude=-95)
+            return monitor.sample(self.circle, packet, now)[1]
+
+        self.assertEqual(reading(0, -15), 0)
+        self.assertEqual(reading(3, -15), 0)
+        self.assertGreater(monitor.priority, 0)
+        self.assertEqual(reading(6, -50), 0)
+        self.assertEqual(reading(9, -22), 0)
+        self.assertEqual(reading(12, -14), 2)
+        monitor.sample(self.circle, None, 13)
+        self.assertEqual(reading(15, -14), 0)
+        self.assertEqual(reading(18, -14), 0)
+        self.assertEqual(reading(21, 100, error=7), 0)
+        self.assertEqual(monitor.priority, 0)
+        self.assertEqual(reading(24, 100, error=7), 0)
+        self.assertEqual(monitor.priority, 0)
+        self.assertEqual(reading(27, 100), 0)
+        self.assertEqual(reading(30, 100), 4)
 
     def test_fence_status_is_tied_to_fresh_receiver_packet(self):
         import time

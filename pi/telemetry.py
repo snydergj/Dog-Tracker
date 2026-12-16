@@ -1,5 +1,6 @@
 """Compact live telemetry controls for the Pi touchscreen."""
 
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -55,6 +56,9 @@ class TelemetryStrip(ttk.Frame):
             ttk.Label(self.detail_panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 15), pady=2)
             ttk.Label(self.detail_panel, textvariable=value, style="TelemetryValue.TLabel", width=19,
                       anchor="e").grid(row=row, column=1, sticky="e", pady=2)
+        self.last_cue = tk.StringVar(self, "No automatic collar cue queued this session.")
+        ttk.Label(self.detail_panel, textvariable=self.last_cue, wraplength=350).grid(
+            row=len(self.details) + 1, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         self.chips = ttk.Frame(self)
         self.chip_values = [tk.StringVar(self, "—") for _ in ICONS]
@@ -95,6 +99,9 @@ class TelemetryStrip(ttk.Frame):
             self.detail_panel.place_forget()
             return True
         return False
+
+    def record_cue(self, cue, fence, reason):
+        self.last_cue.set(f"{time.strftime('%H:%M:%S')} · {cue} queued\n{fence} · {reason}")
 
     def set_readings(self, packet, last_position):
         if packet is None:
