@@ -57,6 +57,7 @@ def parse_packet(raw):
             "rssi": bounded_number("rssi", -200, 50),
             "snr": bounded_number("snr", -40, 40),
             "fenceControl": packet.get("fenceControl") is True,
+            "fenceDistance": packet.get("fenceDistance") is True,
         }
     except (ValueError, TypeError, KeyError, RecursionError):
         return None
@@ -100,12 +101,12 @@ class LoraReceiver:
             self._command_result_at = None
             return True
 
-    def set_fence(self, packet, state):
+    def set_fence(self, packet, state, distance=None):
         if not packet.get("fenceControl"):
             return
         with self._commands:
             if self._packet is not None and packet is self._packet[1] and packet is not self._reported_fence:
-                self._fence = (packet, state)
+                self._fence = (packet, state, distance)
 
     def recent(self, packet):
         last = self._packet
@@ -126,11 +127,12 @@ class LoraReceiver:
     def _write_command(self, port):
         with self._commands:
             if self._fence:
-                packet, state = self._fence
+                packet, state, distance = self._fence
                 current = self._packet
                 if current is not None and packet is current[1] and time.monotonic() - current[0] < 0.8:
                     session, sample = packet["sample"].split(":")
-                    port.write(f"\nLORA FENCE {session} {sample} {state.upper()}\n".encode("ascii"))
+                    suffix = f" {round(distance)}" if packet.get("fenceDistance") and distance is not None else ""
+                    port.write(f"\nLORA FENCE {session} {sample} {state.upper()}{suffix}\n".encode("ascii"))
                     self._reported_fence = packet
                 self._fence = None
             if self._command:

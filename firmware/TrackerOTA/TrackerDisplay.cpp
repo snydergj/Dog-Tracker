@@ -126,7 +126,17 @@ void drawTrackerDisplay(const Dashboard &dashboard) {
              dashboard.utcSeconds / 60 % 60);
   }
   label(6, 35, clock, kText, 3);
-  label(8, 25, "UTC TIME", kMuted);
+  if (dashboard.network == DisplayNetwork::LoRa) {
+    frame.fillRect(6, 25, 96, 43, kBackground);
+    const uint16_t color = dashboard.fence == FenceLight::Outside ? kRed :
+        dashboard.fence == FenceLight::Near ? kAmber : dashboard.fence == FenceLight::Inside ? kMint : kMuted;
+    label(8, 25, dashboard.fence == FenceLight::Outside ? "OUT OF BOUNDS" :
+          dashboard.fence == FenceLight::Near ? "NEAR FENCE" :
+          dashboard.fence == FenceLight::Inside ? "INSIDE" : "WAIT BASE", color);
+    char distance[16] = "-- FT";
+    if (isfinite(dashboard.fenceFeet)) snprintf(distance, sizeof(distance), "%.0f FT", fabsf(dashboard.fenceFeet));
+    label(8, 40, distance, color, 2);
+  } else label(8, 25, "UTC TIME", kMuted);
 
   frame.fillRoundRect(103, 22, 51, 45, 4, kSurface);
   label(108, 26, "SATS", kMuted);

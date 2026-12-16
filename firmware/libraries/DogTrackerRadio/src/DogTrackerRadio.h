@@ -29,6 +29,7 @@ bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr);
 void serviceUsb(bool receiver);
 void serviceSignals(bool receiver);
 FenceState baseFence();
+float baseFenceFeet();
 bool loraOnly();
 bool setLoraOnly(bool enabled);
 

@@ -477,7 +477,7 @@ void refreshDashboard(uint32_t now) {
     case trackerRadio::FenceState::Unknown: break;
   }
   const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.trusted(now),
-                         temperatureRead(), network, indicator, batteryMillivolts};
+                         temperatureRead(), network, indicator, batteryMillivolts, trackerRadio::baseFenceFeet()};
   if (directOpen) {
     static int lastClients = -1;
     const int clients = WiFi.softAPgetStationNum();

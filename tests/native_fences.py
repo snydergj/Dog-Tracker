@@ -101,7 +101,7 @@ class NativeFencesTest(unittest.TestCase):
         monitor.sample(self.circle, None, 13)
         self.assertEqual(reading(15, -14), 0)
         self.assertEqual(reading(18, -14), 0)
-        self.assertEqual(reading(21, 100, error=7), 0)
+        self.assertEqual(reading(21, 100, error=4.1), 0)
         self.assertEqual(monitor.priority, 0)
         self.assertEqual(reading(24, 100, error=7), 0)
         self.assertEqual(monitor.priority, 0)
@@ -125,6 +125,11 @@ class NativeFencesTest(unittest.TestCase):
         receiver.set_fence(stale, "inside")
         receiver._write_command(port)
         self.assertEqual(len(writes), 1)
+        distance_packet = dict(sample="2:33", fenceControl=True, fenceDistance=True)
+        receiver._packet = (time.monotonic(), distance_packet)
+        receiver.set_fence(distance_packet, "inside", -42.2)
+        receiver._write_command(port)
+        self.assertEqual(writes[-1], b"\nLORA FENCE 2 33 INSIDE -42\n")
 
     def test_repeats_while_stalled_and_pauses_during_return(self):
         cues = ReturnWarnings()

@@ -11,7 +11,7 @@ FENCE_PATH = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 BASE_POINT_PATH = FENCE_PATH.with_name("base-point.json")
 EARTH_CIRCUMFERENCE = 2 * math.pi * 6371008.8
 FEET_PER_DEGREE = EARTH_CIRCUMFERENCE / (360 * 0.3048)
-MAX_FENCE_ERROR_M = 6
+MAX_FENCE_ERROR_M = 4
 
 
 def point_valid(point):

@@ -145,6 +145,7 @@ class Dashboard:
         self.map_button.pack(side="left", padx=3)
         self.connection_button = ttk.Button(nav, text="Connection", width=-10, command=self.show_connection)
         self.connection_button.pack(side="left", padx=3)
+        ttk.Button(nav, text="Fences", width=-6, command=self.toggle_fence_editor).pack(side="left", padx=3)
         ttk.Button(nav, text="Exit", width=-5, command=self.close).pack(side="right")
         ttk.Button(nav, text="Blank", width=-5, command=self.blank_screen).pack(side="right", padx=3)
         self.telemetry = TelemetryStrip(nav, root)
@@ -189,7 +190,7 @@ class Dashboard:
             self.close_phone_qr()
         elif self.picker is not None:
             self.close_picker()
-        elif self.screen is self.connection_screen:
+        elif self.screen in (self.connection_screen, self.fence_screen):
             self.show_map()
         else:
             self.set_fullscreen(False)
@@ -264,10 +265,15 @@ class Dashboard:
             toolbar.configure(height=top)
 
     def build_fence_editor(self):
-        self.fence_panel = panel = ttk.Frame(self.map_screen, padding=8)
-        self.fence_choice = ttk.Button(panel, width=21, command=lambda: self.show_fence_picker(False))
+        ttk.Style(self.root).configure("Fence.TButton", padding=(8, 4))
+        self.fence_screen = ttk.Frame(self.root)
+        self.fence_panel = panel = ttk.Frame(self.fence_screen, padding=8)
+        panel.pack(expand=True)
+        ttk.Button(self.fence_screen, text="Back to map", command=self.show_map).pack(side="bottom", fill="x")
+        ttk.Label(self.fence_screen, textvariable=self.fence_message, wraplength=700).pack(side="bottom", fill="x")
+        self.fence_choice = ttk.Button(panel, style="Fence.TButton", width=21, command=lambda: self.show_fence_picker(False))
         self.fence_choice.grid(row=0, column=0, columnspan=2, sticky="ew", pady=3)
-        self.keep_out_choice = ttk.Button(panel, width=21, command=lambda: self.show_fence_picker(True))
+        self.keep_out_choice = ttk.Button(panel, style="Fence.TButton", width=21, command=lambda: self.show_fence_picker(True))
         self.keep_out_choice.grid(row=1, column=0, columnspan=2, sticky="ew", pady=3)
         self.fence_name = tk.StringVar()
         self.fence_radius = tk.StringVar(value="100")
@@ -277,19 +283,21 @@ class Dashboard:
         for row, (label, field) in enumerate(fields, 2):
             ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w")
             field.grid(row=row, column=1, sticky="ew", pady=3)
-        self.rule_button = ttk.Button(panel, text="Stay inside", command=self.toggle_rule)
+        self.rule_button = ttk.Button(panel, style="Fence.TButton", text="Stay inside", command=self.toggle_rule)
         self.rule_button.grid(row=4, column=0, sticky="ew", padx=2, pady=2)
-        ttk.Button(panel, text="New", command=self.new_fence).grid(row=4, column=1, sticky="ew", padx=2, pady=2)
+        ttk.Button(panel, style="Fence.TButton", text="New", command=self.new_fence).grid(row=4, column=1, sticky="ew", padx=2, pady=2)
         buttons = (("Polygon", lambda: self.start_drawing("polygon")), ("Circle", lambda: self.start_drawing("circle")),
                    ("Undo point", self.undo_point), ("Save", self.save_fence), ("Cancel edit", self.cancel_edit),
                    ("Alerts off", self.toggle_alerts))
         for index, (label, action) in enumerate(buttons):
-            button = ttk.Button(panel, text=label, command=action)
+            button = ttk.Button(panel, style="Fence.TButton", text=label, command=action)
             button.grid(row=5 + index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
             if label == "Alerts off":
                 self.alert_button = button
-        self.collar_alert_button = ttk.Button(panel, text="Collar beeps on", command=self.toggle_collar_alerts)
-        self.collar_alert_button.grid(row=8, column=0, columnspan=2, sticky="ew", padx=2, pady=2)
+        self.collar_alert_button = ttk.Button(panel, style="Fence.TButton", text="Collar beeps on", command=self.toggle_collar_alerts)
+        self.collar_alert_button.grid(row=8, column=0, sticky="ew", padx=2, pady=2)
+        ttk.Button(panel, style="Fence.TButton", text="Delete saved fence", command=self.delete_fence_picker).grid(
+            row=8, column=1, sticky="ew", padx=2, pady=2)
         self.refresh_fence_choice()
         self.fence_radius.trace_add("write", lambda *_: self.update_draft())
 
@@ -338,12 +346,27 @@ class Dashboard:
             self.persist_fences(self.presets, index)
 
     def toggle_fence_editor(self):
-        if self.fence_panel.winfo_manager():
-            self.fence_panel.place_forget()
+        if self.screen is self.fence_screen:
+            self.show_map()
         else:
             if self.drawing is None:
                 self.show_saved_rule()
-            self.fence_panel.place(relx=1, x=-8, y=8, anchor="ne")
+            self.show(self.fence_screen)
+
+    def delete_fence_picker(self):
+        self.show_picker("Delete saved fence", [(i, fence["name"]) for i, fence in enumerate(self.presets)],
+                         None, self.confirm_delete_fence)
+
+    def confirm_delete_fence(self, index):
+        self.show_picker(f"Delete {self.presets[index]['name']}?", [(index, "Delete fence")],
+                         None, self.delete_fence)
+
+    def delete_fence(self, index):
+        self.close_picker()
+        def remap(active):
+            return -1 if active == index else active - (active > index)
+        self.persist_fences([f for i, f in enumerate(self.presets) if i != index],
+                            remap(self.active_fence), remap(self.active_keep_out))
 
     def persist_fences(self, presets, active, keep_out=None):
         if keep_out is None:
@@ -385,6 +408,7 @@ class Dashboard:
         self.map.on_pick = self.add_point
         self.fence_message.set("Tap the map to place the center" if shape == "circle" else "Tap the map to set the corners")
         self.update_draft()
+        self.show_map()
 
     def new_fence(self):
         self.fence_name.set("")
@@ -437,7 +461,7 @@ class Dashboard:
             presets = self.presets[:]
             presets[self.active_fence] = dict(saved, mode="outside" if self.keep_out.get() else "inside")
             if self.persist_fences(presets, self.active_fence):
-                self.fence_panel.place_forget()
+                self.show_map()
             return
         if not validate(fence):
             self.fence_message.set("Enter a name and draw a valid polygon or circle")
@@ -452,7 +476,7 @@ class Dashboard:
         main = self.selected_fence()
         add_zone = fence["mode"] == "outside" and main is not None and main["mode"] == "inside" and index != self.active_fence
         if self.persist_fences(presets, self.active_fence if add_zone else index, index if add_zone else None):
-            self.fence_panel.place_forget()
+            self.show_map()
 
     def cancel_edit(self):
         self.drawing = self.map.draft = self.map.on_pick = None
@@ -775,7 +799,8 @@ class Dashboard:
                 approach = max(results, key=lambda item: item[3], default=None)
                 if approach and 0 < approach[3] < 4 and self.receiver.signal("beep"):
                     self.telemetry.record_cue("Approach beep", approach[1]["name"], approach[2])
-        self.receiver.set_fence(packet, "return" if can_repeat else state)
+        self.receiver.set_fence(packet, "return" if can_repeat else state,
+                                monitor.distance if results and reliable else None)
 
     def close(self):
         self.root.after_cancel(self.tick_job)

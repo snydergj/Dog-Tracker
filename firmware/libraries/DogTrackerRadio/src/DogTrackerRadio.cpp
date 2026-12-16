@@ -44,6 +44,8 @@ uint64_t lastReading;
 uint64_t sentReading;
 uint32_t readingSample;
 uint8_t queuedFence;
+uint16_t queuedDistance;
+float fenceFeet = NAN;
 bool returnAllowed;
 uint32_t fenceReceivedAt;
 FenceState baseFenceState;
@@ -240,6 +242,8 @@ FenceState baseFence() {
   return millis() - fenceReceivedAt < 8000 ? baseFenceState : FenceState::Unknown;
 }
 
+float baseFenceFeet() { return baseFence() == FenceState::Unknown ? NAN : fenceFeet; }
+
 bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr) {
   if (!configured) return false;
   if (!listening) {
@@ -295,7 +299,7 @@ void serviceSignals(bool receiver) {
         frame.schema = kCommand;
         frame.recipient = peerId;
         frame.readingNonce = lastReading;
-        frame.reserved = queuedFence;
+        frame.reserved = queuedFence | (queuedDistance << 3);
         sentReading = lastReading;
         if (transmitFrame(&frame) && sendCue) {
           pending = frame;
@@ -318,12 +322,14 @@ void serviceSignals(bool receiver) {
   Signal command;
   memcpy(&command, frame, sizeof(command));
   if (command.schema != kCommand || command.recipient != localId || command.readingNonce != lastSent ||
-      command.reserved > 4 || command.action > 2 ||
+      (command.reserved & 7) > 4 || command.action > 2 ||
       (command.action ? !command.identifier : command.identifier || !command.reserved)) return;
   peerId = peer;
   highestNonce = nonce;
   if (command.reserved) {
-    baseFenceState = static_cast<FenceState>(command.reserved - 1);
+    baseFenceState = static_cast<FenceState>((command.reserved & 7) - 1);
+    const unsigned encoded = command.reserved >> 3;
+    fenceFeet = encoded ? static_cast<float>(encoded) - 4096 : NAN;
     fenceReceivedAt = now;
   }
   if (!command.action) return;
@@ -371,6 +377,7 @@ void serviceUsb(bool receiver) {
     if (!overflow && !strncmp(command, "LORA ", 5)) {
       char action[8], tail;
       unsigned long identifier, session;
+      long distance;
       if (receiver && sscanf(command, "LORA SIGNAL %7s %lu %c", action, &identifier, &tail) == 2 &&
           identifier && identifier <= 0xffffff &&
           (!strcmp(action, "BEEP") || !strcmp(action, "VIBRATE") || !strcmp(action, "RETURN"))) {
@@ -383,8 +390,13 @@ void serviceUsb(bool receiver) {
           pending.identifier = identifier;
           queuedAt = millis();
         }
-      } else if (receiver && sscanf(command, "LORA FENCE %lu %lu %7s %c", &session, &identifier, action, &tail) == 3) {
+      } else if (receiver &&
+                 (sscanf(command, "LORA FENCE %lu %lu %7s %ld %c", &session, &identifier, action, &distance, &tail) == 4 ||
+                  sscanf(command, "LORA FENCE %lu %lu %7s %c", &session, &identifier, action, &tail) == 3)) {
+        const bool hasDistance = sscanf(command, "LORA FENCE %lu %lu %7s %ld %c",
+                                       &session, &identifier, action, &distance, &tail) == 4;
         if (lastReading && session == (lastReading >> 24) && identifier == readingSample) {
+          queuedDistance = hasDistance ? constrain(distance, -4095L, 4095L) + 4096 : 0;
           if (!strcmp(action, "UNKNOWN")) queuedFence = 1;
           else if (!strcmp(action, "INSIDE")) queuedFence = 2;
           else if (!strcmp(action, "NEAR")) queuedFence = 3;
