@@ -1,5 +1,11 @@
 # Jamboni
 
+## USB web installer
+
+Open [Jamboni firmware](https://snydergj.github.io/Dog-Tracker/) in desktop Chrome or Edge, connect one Heltec Wireless Tracker V2 by USB, and choose **Collar** or **USB base**. Leave **Erase device** unchecked to preserve existing Jamboni pairing and Wi-Fi settings. These settings stay with each physical board when swapping roles. Fresh or erased boards need pairing. Close any dashboard using the USB port before installing.
+
+The web installer is published from verified GitHub release images. The flasher workflow refreshes it after successful firmware workflows. GitHub Pages must use **GitHub Actions** as its publishing source.
+
 A local browser app for checking a Heltec Wireless Tracker V2 over USB. It shows the latest position, recent trail and serial output. The demo uses a sample route. Position data stays in browser memory.
 
 Use **Street** or **Satellite** in the top-right corner of the map. Satellite view uses [USGS National Map aerial imagery](https://www.usgs.gov/faqs/what-are-base-map-services-or-urls-used-national-map) for U.S. coverage. The tracker pin, trail and geofence work in either view. OpenStreetMap and USGS receive tile requests for the area being viewed when their respective layer is active.

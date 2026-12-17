@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jamboni · Install firmware</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101b27; color: #e5eff7; font: 17px/1.6 system-ui, sans-serif; }
+  main { max-width: 780px; margin: auto; padding: 40px 24px; }
+  h1 { font-size: 38px; line-height: 1.2; margin-bottom: 12px; }
+  h2 { font-size: 23px; margin-top: 0; }
+  .roles { display: grid; grid-template-columns: repeat(auto-fit,minmax(240px,1fr)); gap: 20px; margin: 28px 0; }
+  section { padding: 24px; background: #1b2d3c; border: 1px solid #375366; border-radius: 16px; }
+  button { font: inherit; font-weight: 650; border: 0; padding: 13px 22px; border-radius: 9px; background: #9de5c7; color: #102c27; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  a { color: #9de5c7; }
+  .note { color: #bed0df; }
+  #status { padding: 12px 0; }
+</style>
+<main>
+  <h1>Jamboni firmware</h1>
+  <p>Install a GitHub release on a Heltec Wireless Tracker V2, 915 MHz.</p>
+  <p id="status" role="status">Loading release…</p>
+  <p>Connect one board using a USB data cable. Close the dashboard or serial monitor using that board, and attach its LoRa antenna.</p>
+  <div class="roles">
+    <section><h2>Collar</h2><p>GPS tracking, collar display, Wi-Fi setup and automatic updates.</p>
+      <esp-web-install-button id="collar"><button slot="activate" disabled>Install collar</button></esp-web-install-button>
+    </section>
+    <section><h2>USB base</h2><p>Receives collar locations over LoRa and sends them to your Raspberry Pi.</p>
+      <esp-web-install-button id="base"><button slot="activate" disabled>Install USB base</button></esp-web-install-button>
+    </section>
+  </div>
+  <h2>Swapping your two boards</h2>
+  <ol>
+    <li>Install Collar on the board you want to wear. Leave <strong>Erase device</strong> unchecked to keep its saved pairing and settings.</li>
+    <li>Disconnect it, then install USB base on the other board. Again leave Erase device unchecked.</li>
+    <li>Connect the base to the Pi and power the collar outdoors to test GPS.</li>
+  </ol>
+  <p class="note">These installers preserve the settings area on existing Jamboni boards when erase is unchecked. Settings stay with each physical board. Buzzer output settings and Wi-Fi credentials do not move with the role. Fresh or erased boards require pairing and setup.</p>
+  <details><summary>Connection help</summary><p>Use desktop Chrome or Edge. If connecting fails, hold USER, tap RST, release USER, then select the USB port again. Keep USB connected until installation finishes. If the board stays in download mode, tap RST.</p></details>
+  <p><a href="https://github.com/snydergj/Dog-Tracker/releases">GitHub releases</a> · <a href="https://github.com/snydergj/Dog-Tracker/blob/main/pi/README.md">Pairing and Pi setup</a></p>
+</main>
+<script type="module" src="./flasher.mjs"></script>
+</html>

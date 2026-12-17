@@ -1,4 +1,5 @@
 /.tracker-backups/
 /.tracker-build/
+/_flasher-site/
 /firmware/TrackerOTA/build/
 /firmware/TrackerOTA/DashboardAssets.h
