@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -13,7 +14,10 @@ API = "https://api.github.com/repos/snydergj/Dog-Tracker/releases/latest"
 
 
 def download(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "Jamboni-flasher"})
+    headers = {"User-Agent": "Jamboni-flasher"}
+    if url == API and os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=90) as response:
         return response.read()
 
