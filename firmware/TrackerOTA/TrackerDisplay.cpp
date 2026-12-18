@@ -113,6 +113,10 @@ void startTrackerDisplay() {
   digitalWrite(kBacklight, HIGH);
 }
 
+void setTrackerDisplayAwake(bool awake) {
+  digitalWrite(kBacklight, awake ? HIGH : LOW);
+}
+
 void drawTrackerDisplay(const Dashboard &dashboard) {
   if (!frame.getBuffer()) return;
   frame.fillScreen(kBackground);

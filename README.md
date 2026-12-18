@@ -1,5 +1,7 @@
 # Jamboni
 
+Firmware **v1.0.18** turns the collar backlight off after one minute in LoRa mode and stops refreshing the display while dark. Briefly press and release **USER** to wake the display for another minute. GPS reception, LoRa updates and collar alerts continue. Wi-Fi setup screens stay lit. Battery-runtime improvement has not yet been measured on the hardware.
+
 ## USB web installer
 
 Open [Jamboni firmware](https://snydergj.github.io/Dog-Tracker/) in desktop Chrome or Edge, connect one Heltec Wireless Tracker V2 by USB, and choose **Collar** or **USB base**. Leave **Erase device** unchecked to preserve existing Jamboni pairing and Wi-Fi settings. These settings stay with each physical board when swapping roles. Fresh or erased boards need pairing. Close any dashboard using the USB port before installing.

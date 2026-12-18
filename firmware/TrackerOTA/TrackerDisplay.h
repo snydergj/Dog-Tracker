@@ -16,5 +16,6 @@ struct Dashboard {
 };
 
 void startTrackerDisplay();
+void setTrackerDisplayAwake(bool awake);
 void drawTrackerDisplay(const Dashboard &dashboard);
 void drawDirectWifi(const Dashboard &dashboard, const char *name, const char *password, int clients);

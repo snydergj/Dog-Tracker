@@ -59,6 +59,7 @@ unsigned long networkStarted;
 unsigned long lastPortalNotice;
 unsigned long lastDashboardNotice;
 unsigned long buttonDown;
+uint32_t displayAwakeAt = 0;
 unsigned long restartAt;
 char setupNetwork[24];
 char setupPassword[17];
@@ -388,6 +389,7 @@ void serviceNetwork() {
   }
 
   if (digitalRead(kUserButton) == HIGH) {
+    if (buttonPressed && !buttonHandled && now - buttonDown < 1000) displayAwakeAt = now;
     const bool requestDirect = buttonPressed && !buttonHandled && now - buttonDown >= 1000 && now - buttonDown < 3000;
     buttonPressed = false;
     buttonDown = now;
@@ -460,6 +462,9 @@ void serviceRadio(uint32_t now) {
 }
 
 void refreshDashboard(uint32_t now) {
+  const bool awake = !radioOnly || now - displayAwakeAt < 60000;
+  setTrackerDisplayAwake(awake);
+  if (!awake) return;
   static uint32_t drawnAt = 0;
   if (now - drawnAt < 1000) return;
   drawnAt = now;

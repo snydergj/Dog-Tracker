@@ -20,6 +20,8 @@ from lora import LoraReceiver, NOTICE_SECONDS
 from native_map import EARTH_CIRCUMFERENCE, TrackerMap, wrapped_delta
 from phone import PhoneView
 from telemetry import TelemetryStrip
+from keyboard import edit_text
+from geofence import FENCE_PATH
 
 
 def usb_ports():
@@ -117,6 +119,12 @@ class Dashboard:
         self.blanker.bind("<KeyPress>", self.wake_screen)
         self.screen_focus = None
         root.title("Jamboni")
+        self.name_path = FENCE_PATH.with_name("collar-name.txt")
+        try:
+            saved_name = self.name_path.read_text(encoding="utf-8").strip()[:24]
+        except OSError:
+            saved_name = ""
+        self.collar_name = tk.StringVar(value=saved_name or "Collar")
         root.geometry("800x480")
         root.minsize(520, 340)
         root.attributes("-fullscreen", fullscreen)
@@ -140,7 +148,7 @@ class Dashboard:
 
         nav = ttk.Frame(root, padding=(8, 4))
         nav.pack(fill="x")
-        ttk.Label(nav, text="Jamboni", style="Title.TLabel").pack(side="left", padx=(0, 8))
+        ttk.Button(nav, textvariable=self.collar_name, width=9, command=self.rename_collar).pack(side="left", padx=(0, 8))
         self.map_button = ttk.Button(nav, text="Map", width=-5, command=self.show_map)
         self.map_button.pack(side="left", padx=3)
         self.connection_button = ttk.Button(nav, text="Connection", width=-10, command=self.show_connection)
@@ -165,6 +173,23 @@ class Dashboard:
     def set_fullscreen(self, enabled):
         self.tablet = enabled
         self.root.attributes("-fullscreen", enabled)
+
+    def rename_collar(self):
+        def save_name(text):
+            name = text.strip()
+            if not name or len(name) > 24:
+                return False
+            try:
+                self.name_path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = self.name_path.with_suffix(".tmp")
+                temporary.write_text(name, encoding="utf-8")
+                temporary.replace(self.name_path)
+            except OSError as error:
+                self.command_message.set(f"Could not save collar name: {error}")
+                self.local_notice_until = time.monotonic() + NOTICE_SECONDS
+                return False
+            return True
+        edit_text(self.root, "Collar name (1–24 characters)", self.collar_name, on_save=save_name)
 
     def blank_screen(self):
         self.screen_focus = self.root.focus_get()
@@ -283,6 +308,9 @@ class Dashboard:
         for row, (label, field) in enumerate(fields, 2):
             ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w")
             field.grid(row=row, column=1, sticky="ew", pady=3)
+            variable = self.fence_name if row == 2 else self.fence_radius
+            field.bind("<ButtonRelease-1>", lambda event, title=label, value=variable, number=row == 3:
+                       edit_text(self.root, title, value, numeric=number))
         self.rule_button = ttk.Button(panel, style="Fence.TButton", text="Stay inside", command=self.toggle_rule)
         self.rule_button.grid(row=4, column=0, sticky="ew", padx=2, pady=2)
         ttk.Button(panel, style="Fence.TButton", text="New", command=self.new_fence).grid(row=4, column=1, sticky="ew", padx=2, pady=2)

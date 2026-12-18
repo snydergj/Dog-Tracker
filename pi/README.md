@@ -1,5 +1,9 @@
 # Jamboni on a Raspberry Pi 3 B+
 
+Tap the collar name at the top left to rename the current collar (up to 24 characters). The name is saved on this Pi across restarts. This labels the current connection; support for multiple simultaneous collars is still pending.
+
+Tap a fence name or radius entry to open Jamboni's touch keyboard. **Done** applies the entry and **Cancel** keeps the old value. A physical keyboard also works in the entry dialog.
+
 The Pi serves the touch dashboard locally. It can read GPS from a USB-connected Heltec LoRa base station or connect directly to the collar over Wi-Fi.
 
 ## LoRa bench setup with two Wireless Tracker V2 boards
