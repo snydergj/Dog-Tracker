@@ -72,8 +72,8 @@ FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
     }
   } else {
     if (!outsideCount_) outsideAt_ = now;
-    if ((newSample || !outsideCount_) && outsideCount_ < 3) ++outsideCount_;
-    light_ = outsideCount_ >= 3 && now - outsideAt_ >= 3000 ? FenceLight::Outside : FenceLight::Near;
+    if ((newSample || !outsideCount_) && outsideCount_ < confirmationSamples) ++outsideCount_;
+    light_ = outsideCount_ >= confirmationSamples && now - outsideAt_ >= confirmationMs ? FenceLight::Outside : FenceLight::Near;
     if (light_ == FenceLight::Outside) level = 4;
   }
   if (level > announced_) alertLevel_ = announced_ = level;

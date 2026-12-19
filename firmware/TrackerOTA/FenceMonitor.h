@@ -11,6 +11,8 @@ class FenceMonitor {
   double radiusFeet = 0;
   bool keepOut = false;
   bool beepOnFence = false;
+  unsigned confirmationSamples = 3;
+  uint32_t confirmationMs = 3000;
 
   void reset();
   FenceLight update(const GpsStatus &gps, uint32_t now);

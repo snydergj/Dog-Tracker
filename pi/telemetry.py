@@ -118,6 +118,7 @@ class TelemetryStrip(ttk.Frame):
             voltage = f"{packet['batteryMv'] / 1000:.2f} V" if packet["batteryMv"] else "—"
             chips = (short_fix, sats, rssi, snr)
             details = (position, sats, f"{rssi} dBm", f"{snr} dB", hdop, error, voltage)
+        self.compact.configure(text=f"Stats · {details[-1]}" if packet and packet["batteryMv"] else "Stats")
         for variable, value in zip(self.chip_values + self.details, chips + details):
             if variable.get() != value:
                 variable.set(value)

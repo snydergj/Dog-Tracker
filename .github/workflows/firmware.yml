@@ -30,6 +30,9 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -I firmware/TrackerOTA \
             firmware/TrackerOTA/GpsStatus.cpp firmware/TrackerOTA/FenceMonitor.cpp tests/gps-status.cpp -o "$RUNNER_TEMP/test-gps-status"
           "$RUNNER_TEMP/test-gps-status"
+          g++ -std=c++17 -Wall -Wextra -Werror -I tests/offline-stubs -I firmware/TrackerOTA \
+            firmware/TrackerOTA/GpsStatus.cpp firmware/TrackerOTA/FenceMonitor.cpp tests/offline-fence.cpp -o "$RUNNER_TEMP/test-offline-fence"
+          "$RUNNER_TEMP/test-offline-fence"
       - uses: arduino/setup-arduino-cli@v2
         with:
           version: '1.3.1'
