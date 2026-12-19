@@ -164,6 +164,27 @@ class NativeFencesTest(unittest.TestCase):
         self.assertEqual(monitor.sample(keep_out, dict(packet, sample="b"), 3),
                          ("100.0 ft inside keep-out zone", 4))
 
+    def test_fence_transfer_requires_every_matching_acknowledgment(self):
+        import time
+        receiver = LoraReceiver("test")
+        receiver._packet = (time.monotonic(), {"fenceSync": True})
+        self.assertTrue(receiver.sync_fences([self.circle], None, True))
+        identifier = receiver._sync[0]
+        writes = []
+        while receiver._sync:
+            offset = receiver._sync[2]
+            receiver._write_command(SimpleNamespace(write=writes.append))
+            receiver._read_command_result(f"LORA SYNC {identifier + 1} {offset} OK".encode())
+            self.assertEqual(receiver._sync[2], offset)
+            receiver._read_command_result(f"LORA SYNC {identifier} {offset} OK".encode())
+        self.assertIn("confirmed", receiver.sync_status)
+        self.assertEqual(len(writes), 2)
+        self.assertTrue(receiver.sync_fences([self.circle], None, True))
+        receiver._sync[3] = time.monotonic() - 26
+        receiver._write_command(SimpleNamespace(write=writes.append))
+        self.assertIsNone(receiver._sync)
+        self.assertIn("failed", receiver.sync_status)
+
 
 if __name__ == "__main__":
     unittest.main()

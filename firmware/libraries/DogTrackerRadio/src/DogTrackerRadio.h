@@ -32,5 +32,8 @@ FenceState baseFence();
 float baseFenceFeet();
 bool loraOnly();
 bool setLoraOnly(bool enabled);
+using FenceInstaller = bool (*)(const uint8_t *, size_t);
+void setFenceInstaller(FenceInstaller installer);
+bool localCue(bool fast);
 
 }  // namespace trackerRadio

@@ -1,5 +1,9 @@
 # Jamboni on a Raspberry Pi 3 B+
 
+With v1.0.19 on both Heltecs, **Fences → Update collar** transfers the active main fence, extra keep-out zone, collar-alert setting and marked base position over LoRa. Saving a changed scheme offers this transfer. Keep both boards powered and nearby until **Collar confirmed fences saved for offline use** appears. Interrupted transfers leave the collar's previous saved scheme active. After confirmation, the collar evaluates its own GPS and runs warnings independently of the Pi, including after a reboot. Send another update when changing fences or the collar-alert setting. Turning the Pi off does not disable saved collar alerts.
+
+While drawing, **Undo last point** and **Name / Save** appear on the map. Leaving through Back to map, Connection, or Exit asks whether to save or discard an unfinished drawing. The touch keyboard appears inside the app window to avoid window-manager input grabs over VNC.
+
 Tap the collar name at the top left to rename the current collar (up to 24 characters). The name is saved on this Pi across restarts. This labels the current connection; support for multiple simultaneous collars is still pending.
 
 Tap a fence name or radius entry to open Jamboni's touch keyboard. **Done** applies the entry and **Cancel** keeps the old value. A physical keyboard also works in the entry dialog.

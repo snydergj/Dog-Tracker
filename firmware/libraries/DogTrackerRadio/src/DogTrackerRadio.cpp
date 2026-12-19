@@ -73,6 +73,23 @@ Signal pending{};
 uint32_t queuedAt;
 bool waitingForReply;
 bool pendingReturn;
+struct __attribute__((packed)) FenceChunk {
+  uint16_t schema;
+  uint32_t transfer;
+  uint16_t total;
+  uint16_t offset;
+  uint8_t bytes[16];
+};
+static_assert(sizeof(FenceChunk) == sizeof(Reading));
+FenceChunk syncChunk{};
+bool syncPending;
+uint32_t syncQueuedAt;
+uint8_t syncBuffer[768];
+uint32_t syncTransfer;
+uint16_t syncLength;
+uint16_t syncTotal;
+uint32_t syncAt;
+FenceInstaller fenceInstaller;
 constexpr const char *kResults[] = {"OK", "DISABLED", "BUSY", "EXPIRED", "PAUSED"};
 
 void write24(uint8_t *bytes, uint32_t value) {
@@ -236,6 +253,17 @@ bool begin(bool receiver) {
   return true;
 }
 
+void setFenceInstaller(FenceInstaller installer) { fenceInstaller = installer; }
+
+bool localCue(bool fast) {
+  if (fast && (outputs & 2)) {
+    if (esp_timer_start_once(motorTimer, 250000) != ESP_OK) return false;
+    digitalWrite(kMotorPin, HIGH);
+    return true;
+  }
+  return (outputs & 1) && startBeeper(fast);
+}
+
 bool send(const Reading &reading) { return transmitFrame(&reading); }
 
 FenceState baseFence() {
@@ -258,6 +286,17 @@ bool receive(Reading &reading, uint32_t &session, float &rssi, float &snr) {
   uint64_t peer, nonce;
   if (!readFrame(frame, peer, nonce, rssi, snr)) return false;
   memcpy(&reading, frame, sizeof(reading));
+  if (reading.schema == 5) {
+    FenceChunk reply;
+    memcpy(&reply, frame, sizeof(reply));
+    if (syncPending && reply.transfer == syncChunk.transfer && reply.offset == syncChunk.offset) {
+      highestNonce = nonce;
+      Serial.printf("LORA SYNC %lu %u %s\n", static_cast<unsigned long>(reply.transfer),
+                    reply.offset, reply.total == 0 ? "OK" : "ERROR");
+      syncPending = false;
+    }
+    return false;
+  }
   if (reading.schema == kReply && waitingForReply) {
     Signal reply;
     memcpy(&reply, frame, sizeof(reply));
@@ -286,6 +325,16 @@ void serviceSignals(bool receiver) {
   const uint32_t now = millis();
   if (!configured) return;
   if (receiver) {
+    if (syncPending && now - syncQueuedAt > 20000) {
+      Serial.printf("LORA SYNC %lu %u ERROR\n", static_cast<unsigned long>(syncChunk.transfer), syncChunk.offset);
+      syncPending = false;
+    }
+    if (syncPending && !waitingForReply && lastReading && sentReading != lastReading &&
+        now - readingAt >= 55 && now - readingAt < 850) {
+      sentReading = lastReading;
+      transmitFrame(&syncChunk);
+      return;
+    }
     if (pending.identifier && (now - queuedAt >= 5000 || (waitingForReply && now - radioAt >= 650))) {
       report(pending.identifier, 3);
       pending = {};
@@ -319,6 +368,41 @@ void serviceSignals(bool receiver) {
   uint64_t peer, nonce;
   float rssi, snr;
   if (!readFrame(frame, peer, nonce, rssi, snr)) return;
+  uint16_t schema;
+  memcpy(&schema, frame, sizeof(schema));
+  if (schema == 4) {
+    FenceChunk chunk;
+    memcpy(&chunk, frame, sizeof(chunk));
+    highestNonce = nonce;
+    peerId = peer;
+    bool accepted = false;
+    if (chunk.total > 0 && chunk.total <= sizeof(syncBuffer) && chunk.offset < chunk.total && chunk.offset % 16 == 0) {
+      if (chunk.offset == 0 && (chunk.transfer != syncTransfer || now - syncAt > 120000)) {
+        syncTransfer = chunk.transfer;
+        syncLength = 0;
+        syncTotal = chunk.total;
+        syncAt = now;
+      }
+      if (chunk.transfer == syncTransfer && chunk.total == syncTotal && now - syncAt <= 120000) {
+        const uint16_t count = min(static_cast<uint16_t>(16), static_cast<uint16_t>(chunk.total - chunk.offset));
+        if (chunk.offset == syncLength) {
+          memcpy(syncBuffer + syncLength, chunk.bytes, count);
+          syncLength += count;
+          accepted = syncLength < syncTotal || (fenceInstaller && fenceInstaller(syncBuffer, syncTotal));
+          if (!accepted) syncLength -= count;
+        } else if (chunk.offset + count <= syncLength) {
+          accepted = !memcmp(syncBuffer + chunk.offset, chunk.bytes, count);
+        }
+      }
+      syncAt = now;
+    }
+    chunk.schema = 5;
+    chunk.total = accepted ? 0 : 1;
+    memset(chunk.bytes, 0, sizeof(chunk.bytes));
+    delay(25);
+    transmitFrame(&chunk);
+    return;
+  }
   Signal command;
   memcpy(&command, frame, sizeof(command));
   if (command.schema != kCommand || command.recipient != localId || command.readingNonce != lastSent ||
@@ -378,7 +462,23 @@ void serviceUsb(bool receiver) {
       char action[8], tail;
       unsigned long identifier, session;
       long distance;
-      if (receiver && sscanf(command, "LORA SIGNAL %7s %lu %c", action, &identifier, &tail) == 2 &&
+      unsigned total, offset;
+      char hex[33];
+      if (receiver && sscanf(command, "LORA SYNC %lu %u %u %32s %c", &identifier, &total, &offset, hex, &tail) == 4) {
+        bool valid = identifier && total && total <= sizeof(syncBuffer) && offset < total && offset % 16 == 0 &&
+                     strlen(hex) == 2 * min(16u, total - offset);
+        FenceChunk next{};
+        next.schema = 4; next.transfer = identifier; next.total = total; next.offset = offset;
+        for (unsigned i = 0; valid && i < strlen(hex); ++i) {
+          const char c = hex[i];
+          const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+          if (digit < 0) valid = false;
+          else next.bytes[i / 2] |= digit << (i % 2 ? 0 : 4);
+        }
+        if (valid && configured && !syncPending) {
+          syncChunk = next; syncPending = true; syncQueuedAt = millis();
+        } else Serial.printf("LORA SYNC %lu %u ERROR\n", identifier, offset);
+      } else if (receiver && sscanf(command, "LORA SIGNAL %7s %lu %c", action, &identifier, &tail) == 2 &&
           identifier && identifier <= 0xffffff &&
           (!strcmp(action, "BEEP") || !strcmp(action, "VIBRATE") || !strcmp(action, "RETURN"))) {
         if (!configured || pending.identifier) report(identifier, 2);

@@ -109,6 +109,7 @@ class Dashboard:
         self.phone = None
         self.phone_qr = None
         self.phone_state = {}
+        self.fence_sync_status = tk.StringVar(value="Send fences to the collar for offline use.")
         self.command_message = tk.StringVar()
         self.local_notice_until = 0
         self.phone_link = tk.StringVar(value="Start phone sharing to get a link and QR code.")
@@ -254,6 +255,11 @@ class Dashboard:
             ttk.Button(toolbar, text="Vibrate", width=7, command=lambda: self.send_signal("vibrate")),
         )
         toolbar.bind("<Configure>", lambda event: self.layout_map_tools(toolbar, event.width))
+        self.drawing_tools = ttk.Frame(self.map_screen, padding=4)
+        for label, action in (("Undo last point", self.undo_point),
+                              ("Name / Save", self.toggle_fence_editor),
+                              ("Discard drawing", self.confirm_discard_drawing)):
+            ttk.Button(self.drawing_tools, text=label, command=action).pack(side="left", padx=3)
 
     @staticmethod
     def hide_empty_status(label, text):
@@ -294,7 +300,7 @@ class Dashboard:
         self.fence_screen = ttk.Frame(self.root)
         self.fence_panel = panel = ttk.Frame(self.fence_screen, padding=8)
         panel.pack(expand=True)
-        ttk.Button(self.fence_screen, text="Back to map", command=self.show_map).pack(side="bottom", fill="x")
+        ttk.Button(self.fence_screen, text="Back to map", command=self.leave_fence_editor).pack(side="bottom", fill="x")
         ttk.Label(self.fence_screen, textvariable=self.fence_message, wraplength=700).pack(side="bottom", fill="x")
         self.fence_choice = ttk.Button(panel, style="Fence.TButton", width=21, command=lambda: self.show_fence_picker(False))
         self.fence_choice.grid(row=0, column=0, columnspan=2, sticky="ew", pady=3)
@@ -326,6 +332,9 @@ class Dashboard:
         self.collar_alert_button.grid(row=8, column=0, sticky="ew", padx=2, pady=2)
         ttk.Button(panel, style="Fence.TButton", text="Delete saved fence", command=self.delete_fence_picker).grid(
             row=8, column=1, sticky="ew", padx=2, pady=2)
+        ttk.Button(panel, style="Fence.TButton", text="Update collar", command=self.sync_collar_fences).grid(
+            row=9, column=0, sticky="ew", padx=2, pady=2)
+        ttk.Label(panel, textvariable=self.fence_sync_status, wraplength=240).grid(row=9, column=1, sticky="w")
         self.refresh_fence_choice()
         self.fence_radius.trace_add("write", lambda *_: self.update_draft())
 
@@ -375,11 +384,17 @@ class Dashboard:
 
     def toggle_fence_editor(self):
         if self.screen is self.fence_screen:
-            self.show_map()
+            self.leave_fence_editor()
         else:
             if self.drawing is None:
                 self.show_saved_rule()
             self.show(self.fence_screen)
+
+    def leave_fence_editor(self):
+        if self.drawing is not None:
+            self.confirm_leave_drawing(self.show_map)
+        else:
+            self.show_map()
 
     def delete_fence_picker(self):
         self.show_picker("Delete saved fence", [(i, fence["name"]) for i, fence in enumerate(self.presets)],
@@ -415,7 +430,25 @@ class Dashboard:
         self.return_warnings.reset()
         self.refresh_fence_choice()
         self.cancel_edit()
+        self.prompt_collar_sync()
         return True
+
+    def prompt_collar_sync(self):
+        self.fence_sync_status.set("Changes saved on Pi · collar update pending")
+        if self.receiver:
+            self.receiver.sync_status = self.fence_sync_status.get()
+        self.root.after_idle(lambda: self.show_picker(
+            "Update the collar with these fences?", [("send", "Send over LoRa now")], None,
+            lambda _: self.sync_collar_fences()))
+
+    def sync_collar_fences(self):
+        self.close_picker()
+        fences = [f for f in (self.selected_fence(), self.selected_keep_out()) if f is not None]
+        if not self.receiver:
+            self.fence_sync_status.set("Connect the USB base before sending fences.")
+        else:
+            self.receiver.sync_fences(fences, self.base_point, self.collar_alerts_enabled)
+            self.fence_sync_status.set(self.receiver.sync_status)
 
     def show_saved_rule(self):
         fence = self.selected_fence()
@@ -431,14 +464,40 @@ class Dashboard:
             self.fence_message.set("Tap Save to apply the rule to this fence")
 
     def start_drawing(self, shape):
+        if self.drawing is not None and self.drawing["points"]:
+            self.confirm_leave_drawing(lambda: self.start_drawing(shape))
+            return
         self.drawing = {"shape": shape, "points": []}
         self.map.follow = False
         self.map.on_pick = self.add_point
         self.fence_message.set("Tap the map to place the center" if shape == "circle" else "Tap the map to set the corners")
         self.update_draft()
         self.show_map()
+        self.drawing_tools.place(relx=.5, rely=1, y=-100, anchor="s")
+        self.drawing_tools.lift()
+
+    def confirm_leave_drawing(self, action):
+        def choose(choice):
+            self.close_picker()
+            if choice == "save":
+                self.save_fence()
+                if self.drawing is None:
+                    action()
+                else:
+                    self.show(self.fence_screen)
+            elif choice == "discard":
+                self.cancel_edit()
+                action()
+        self.show_picker("Save this fence before leaving?",
+                         [("save", "Save fence"), ("discard", "Discard changes")], None, choose)
+
+    def confirm_discard_drawing(self):
+        self.confirm_leave_drawing(self.show_map)
 
     def new_fence(self):
+        if self.drawing is not None and self.drawing["points"]:
+            self.confirm_leave_drawing(self.new_fence)
+            return
         self.fence_name.set("")
         self.fence_radius.set("100")
         self.set_rule(False)
@@ -451,6 +510,7 @@ class Dashboard:
         elif len(points) < 40:
             points.append(point)
         self.update_draft()
+        self.fence_message.set(f"{len(points)} points · Undo last point to correct the latest corner · Name / Save when finished")
 
     def undo_point(self):
         if self.drawing and self.drawing["points"]:
@@ -508,6 +568,7 @@ class Dashboard:
 
     def cancel_edit(self):
         self.drawing = self.map.draft = self.map.on_pick = None
+        self.drawing_tools.place_forget()
         self.show_saved_rule()
         self.fence_notice.configure(foreground="#dfebf6")
         fence = self.selected_fence() or self.selected_keep_out()
@@ -532,6 +593,7 @@ class Dashboard:
         self.collar_alerts_enabled = not self.collar_alerts_enabled
         self.return_warnings.reset()
         self.collar_alert_button.configure(text="Collar beeps on" if self.collar_alerts_enabled else "Collar beeps off")
+        self.prompt_collar_sync()
 
     def build_connection_screen(self):
         screen = self.connection_screen
@@ -578,6 +640,7 @@ class Dashboard:
         self.base_point = point
         self.return_warnings.reset()
         self.base_note.set("Base location saved.")
+        self.prompt_collar_sync()
 
     def show_usb_picker(self):
         ports = self.refresh_ports()
@@ -666,6 +729,9 @@ class Dashboard:
         self.show(self.map_screen)
 
     def show_connection(self):
+        if self.drawing is not None:
+            self.confirm_leave_drawing(self.show_connection)
+            return
         self.refresh_ports()
         self.show(self.connection_screen)
 
@@ -743,6 +809,8 @@ class Dashboard:
 
     def tick(self):
         packet = self.receiver.status() if self.receiver else None
+        if self.receiver:
+            self.fence_sync_status.set(self.receiver.sync_status)
         self.telemetry.set_readings(packet, self.point is not None)
         if packet is not None:
             sats = packet["satellites"] if packet["satellites"] >= 0 else "—"
@@ -803,6 +871,8 @@ class Dashboard:
         self.tick_job = self.root.after(350, self.tick)
 
     def update_collar_fence(self, packet, results):
+        if packet.get("offlineFence"):
+            return
         state = "unknown"
         distance = None
         priority = 0
@@ -831,6 +901,9 @@ class Dashboard:
                                 monitor.distance if results and reliable else None)
 
     def close(self):
+        if self.drawing is not None:
+            self.confirm_leave_drawing(self.close)
+            return
         self.root.after_cancel(self.tick_job)
         if self.phone:
             self.phone.close()

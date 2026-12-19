@@ -45,7 +45,7 @@ void FenceMonitor::reset() {
 
 FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
   alertLevel_ = 0;
-  if ((radiusFeet == 0 && count < 3) || !gps.trusted(now)) {
+  if ((radiusFeet == 0 && count < 3) || !gps.trusted(now) || gps.horizontalErrorMeters(now) > 4) {
     sampleId_ = outsideAt_ = outsideCount_ = 0;
     marginFeet_ = 0;
     light_ = FenceLight::Neutral;
@@ -60,6 +60,7 @@ FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
   const Coordinates point = gps.position();
   const double boundary = radiusFeet > 0 ? circleBoundaryFeet(point, points[0], radiusFeet) : polygonBoundaryFeet(point, points, count);
   const double clearance = keepOut ? boundary : -boundary;
+  distanceFeet_ = -clearance;
   unsigned level = 0;
   if (clearance >= -margin) {
     outsideCount_ = 0;

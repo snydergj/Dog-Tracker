@@ -4,11 +4,14 @@ from tkinter import ttk
 
 
 def edit_text(root, title, variable, numeric=False, on_save=None):
-    panel = tk.Toplevel(root)
-    panel.title(title)
-    panel.transient(root)
-    panel.geometry(f"{root.winfo_width()}x{root.winfo_height()}+{root.winfo_rootx()}+{root.winfo_rooty()}")
-    panel.configure(background="#111c27")
+    existing = getattr(root, "_entry_panel", None)
+    if existing is not None and existing.winfo_exists():
+        existing.lift()
+        return
+    panel = tk.Frame(root, background="#111c27")
+    root._entry_panel = panel
+    panel.place(x=0, y=0, relwidth=1, relheight=1)
+    panel.lift()
     value = tk.StringVar(panel, variable.get())
     ttk.Label(panel, text=title, style="Title.TLabel").pack(pady=6)
     entry = ttk.Entry(panel, textvariable=value, font=("DejaVu Sans", 18))
@@ -46,6 +49,5 @@ def edit_text(root, title, variable, numeric=False, on_save=None):
     for label, action in (("⌫", backspace), ("Clear", lambda: value.set("")),
                           ("Cancel", panel.destroy), ("Done", save)):
         ttk.Button(controls, text=label, width=6, command=action).pack(side="left", expand=True, fill="x")
-    panel.bind("<Escape>", lambda _: panel.destroy())
-    panel.bind("<Return>", lambda _: save())
-    panel.grab_set()
+    entry.bind("<Escape>", lambda _: (panel.destroy(), "break")[-1])
+    entry.bind("<Return>", lambda _: (save(), "break")[-1])

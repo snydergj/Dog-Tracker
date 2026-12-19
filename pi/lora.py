@@ -4,6 +4,7 @@ import json
 import secrets
 import threading
 import time
+import struct
 
 PACKET_TIMEOUT = 10
 MAX_LINE = 384
@@ -39,7 +40,7 @@ def parse_packet(raw):
         if not isinstance(packet, dict):
             return None
         bounded_int("protocol", 1, 1)
-        flags = bounded_int("flags", 0, 7)
+        flags = bounded_int("flags", 0, 15)
         session = bounded_int("session", 1, 0xffffff)
         sample = bounded_int("sample", 0, 0xffffffff)
         return {
@@ -58,6 +59,8 @@ def parse_packet(raw):
             "snr": bounded_number("snr", -40, 40),
             "fenceControl": packet.get("fenceControl") is True,
             "fenceDistance": packet.get("fenceDistance") is True,
+            "fenceSync": packet.get("fenceSync") is True,
+            "offlineFence": bool(flags & 8),
         }
     except (ValueError, TypeError, KeyError, RecursionError):
         return None
@@ -73,6 +76,8 @@ class LoraReceiver:
         self._command_result_at = None
         self._fence = None
         self._reported_fence = None
+        self._sync = None
+        self.sync_status = "Collar fences have not been synced this session."
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._read, daemon=True)
 
@@ -108,6 +113,27 @@ class LoraReceiver:
             if self._packet is not None and packet is self._packet[1] and packet is not self._reported_fence:
                 self._fence = (packet, state, distance)
 
+    def sync_fences(self, fences, base, enabled):
+        packet = self.status()
+        if not packet or not packet.get("fenceSync"):
+            self.sync_status = "Connect a base with fence-transfer firmware."
+            return False
+        origin = [round(v * 1e7) for v in base] if base else [2147483647, 2147483647]
+        data = bytearray(struct.pack("<BBBBii", 1, len(fences), enabled, 0, *origin))
+        for fence in fences:
+            circle = fence.get("shape") == "circle"
+            points = [fence["center"]] if circle else fence["points"]
+            data.extend(struct.pack("<BBf", fence["mode"] == "outside", len(points),
+                                    fence["radiusFeet"] if circle else 0))
+            for point in points:
+                data.extend(struct.pack("<ii", *(round(v * 1e7) for v in point)))
+        with self._commands:
+            if self._sync is not None:
+                return False
+            self._sync = [secrets.randbelow(0xffffff) + 1, bytes(data), 0, 0]
+            self.sync_status = "Sending fences to collar…"
+        return True
+
     def recent(self, packet):
         last = self._packet
         return last is not None and packet is last[1] and time.monotonic() - last[0] < 5
@@ -126,6 +152,15 @@ class LoraReceiver:
 
     def _write_command(self, port):
         with self._commands:
+            if self._sync:
+                identifier, data, offset, sent = self._sync
+                if sent and time.monotonic() - sent > 25:
+                    self.sync_status = "Transfer failed. Keep the collar nearby and retry."
+                    self._sync = None
+                elif not sent:
+                    chunk = data[offset:offset + 16].hex()
+                    port.write(f"\nLORA SYNC {identifier} {len(data)} {offset} {chunk}\n".encode("ascii"))
+                    self._sync[3] = time.monotonic()
             if self._fence:
                 packet, state, distance = self._fence
                 current = self._packet
@@ -142,6 +177,22 @@ class LoraReceiver:
                     self._command = (identifier, action, started, "Sent to base")
 
     def _read_command_result(self, line):
+        _, sync_marker, sync_result = bytes(line).rpartition(b"LORA SYNC ")
+        sync_parts = sync_result.split()
+        if sync_marker and len(sync_parts) == 3 and all(p.isdigit() for p in sync_parts[:2]):
+            with self._commands:
+                if self._sync and [int(p) for p in sync_parts[:2]] == [self._sync[0], self._sync[2]]:
+                    if sync_parts[2] != b"OK":
+                        self.sync_status = "Collar rejected the transfer. Previous fences remain active."
+                        self._sync = None
+                    else:
+                        self._sync[2] += min(16, len(self._sync[1]) - self._sync[2])
+                        self._sync[3] = 0
+                        self.sync_status = f"Sending fences · {self._sync[2] * 100 // len(self._sync[1])}%"
+                        if self._sync[2] == len(self._sync[1]):
+                            self.sync_status = "Collar confirmed fences saved for offline use."
+                            self._sync = None
+            return
         _, marker, result = bytes(line).rpartition(b"LORA RESULT ")
         parts = result.split()
         if not marker or len(parts) != 2 or not parts[0].isdigit():

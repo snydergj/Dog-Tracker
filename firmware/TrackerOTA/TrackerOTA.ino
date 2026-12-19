@@ -14,6 +14,7 @@
 #include "TrackerDisplay.h"
 #include "Updater.h"
 #include "Version.h"
+#include "OfflineFence.h"
 
 namespace {
 constexpr int kGnssPower = 3;
@@ -450,7 +451,8 @@ void serviceRadio(uint32_t now) {
   const double error = gpsStatus.horizontalErrorMeters(now);
   const trackerRadio::Reading reading{
       trackerRadio::kSchema,
-      static_cast<uint8_t>((hasFix ? trackerRadio::kHasFix : 0) | (trusted ? trackerRadio::kTrusted : 0)),
+      static_cast<uint8_t>((hasFix ? trackerRadio::kHasFix : 0) | (trusted ? trackerRadio::kTrusted : 0) |
+                           (offlineFence::installed ? 8 : 0)),
       static_cast<int8_t>(constrain(gpsStatus.satellites(now), -1, 127)),
       trusted ? static_cast<int32_t>(lround(position.latitude * 1e7)) : 0,
       trusted ? static_cast<int32_t>(lround(position.longitude * 1e7)) : 0,
@@ -482,7 +484,8 @@ void refreshDashboard(uint32_t now) {
     case trackerRadio::FenceState::Unknown: break;
   }
   const Dashboard status{secondsUtc(now), gpsStatus.satellites(now), gpsStatus.trusted(now),
-                         temperatureRead(), network, indicator, batteryMillivolts, trackerRadio::baseFenceFeet()};
+                         temperatureRead(), network, offlineFence::installed ? offlineFence::light : indicator,
+                         batteryMillivolts, offlineFence::installed ? offlineFence::feet : trackerRadio::baseFenceFeet()};
   if (directOpen) {
     static int lastClients = -1;
     const int clients = WiFi.softAPgetStationNum();
@@ -531,6 +534,7 @@ void setup() {
   if (forceSetup) storage.remove("setup");
   if (forceDirect) storage.remove("direct");
   radioReady = trackerRadio::begin(false);
+  offlineFence::begin();
   const bool preferRadio = radioReady && trackerRadio::loraOnly();
   radioOnly = preferRadio && !forceSetup && !forceDirect;
   portal.on("/", HTTP_GET, [] {
@@ -580,6 +584,7 @@ void loop() {
   }
   if (count) Serial.write(output, count);
   fenceLight = fenceMonitor.update(gpsStatus, now);
+  offlineFence::update(gpsStatus, now);
   serviceBattery(now);
   serviceNetwork();
   serviceRadio(now);

@@ -15,6 +15,7 @@ class FenceMonitor {
   void reset();
   FenceLight update(const GpsStatus &gps, uint32_t now);
   unsigned alertLevel() const { return alertLevel_; }
+  double distanceFeet() const { return distanceFeet_; }
 
  private:
   uint32_t sampleId_ = 0;
@@ -24,4 +25,5 @@ class FenceMonitor {
   FenceLight light_ = FenceLight::Neutral;
   unsigned announced_ = 0;
   unsigned alertLevel_ = 0;
+  double distanceFeet_ = 0;
 };
