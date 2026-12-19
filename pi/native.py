@@ -481,10 +481,7 @@ class Dashboard:
             self.close_picker()
             if choice == "save":
                 self.save_fence()
-                if self.drawing is None:
-                    action()
-                else:
-                    self.show(self.fence_screen)
+                self.show(self.fence_screen)
             elif choice == "discard":
                 self.cancel_edit()
                 action()

@@ -45,7 +45,7 @@ void FenceMonitor::reset() {
 
 FenceLight FenceMonitor::update(const GpsStatus &gps, uint32_t now) {
   alertLevel_ = 0;
-  if ((radiusFeet == 0 && count < 3) || !gps.trusted(now) || gps.horizontalErrorMeters(now) > 4) {
+  if ((radiusFeet == 0 && count < 3) || !gps.trusted(now)) {
     sampleId_ = outsideAt_ = outsideCount_ = 0;
     marginFeet_ = 0;
     light_ = FenceLight::Neutral;
